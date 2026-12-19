@@ -5,14 +5,12 @@
 <h1 align="center">Cadence</h1>
 
 <p align="center">
-  A fast, ad-free music player for Android and Windows.<br />
+  A fast, ad-free music player for Android.<br />
   YouTube Music's whole catalogue, your own music files and podcasts, in one clean app.
 </p>
 
 <p align="center">
   <a href="https://github.com/octavianbanarizatic-hub/Cadence-app/releases/latest"><b>Download for Android</b></a>
-  ·
-  <a href="#windows"><b>Windows</b></a>
   ·
   <a href="#features">Features</a>
   ·
@@ -24,10 +22,6 @@
   <img src="docs/screenshots/now-playing.png" width="180" alt="Now Playing" />
   <img src="docs/screenshots/search.png" width="180" alt="Search" />
   <img src="docs/screenshots/podcast-page.png" width="180" alt="A podcast" />
-</p>
-
-<p align="center">
-  <img src="docs/screenshots/desktop.png" width="760" alt="Cadence on Windows" />
 </p>
 
 ---
@@ -80,8 +74,6 @@
 - Share songs, albums and playlists with a link. Friends with Cadence open it straight in the app; everyone else gets a page with YouTube Music.
 - Open YouTube and YouTube Music links in Cadence from the share menu.
 
-**On Windows** it's the same app with the same look, laid out for a computer: a sidebar with your library, a Now Playing panel, a mini player that stays on top, media keys and keyboard shortcuts. Share copies a link, and a YouTube or Cadence link pasted into Search plays.
-
 ## Install
 
 ### Android
@@ -92,11 +84,7 @@
 
 It works on Android 7 and newer, on 64-bit and older 32-bit phones. Some phones (Xiaomi, for example) close apps in the background to save battery; if the music stops with the screen off, set Cadence's battery setting to "No restrictions".
 
-### Windows
-
-1. Download `Cadence-1.1.1-setup.exe` from the [1.1.1 release](https://github.com/octavianbanarizatic-hub/Cadence-app/releases/tag/v1.1.1) (releases that only change the phone app don't include it).
-2. Run it. Windows may warn that the app isn't from a known publisher; choose "More info", then "Run anyway".
-3. From then on Cadence offers new versions and installs them by itself.
+Cadence used to have a Windows version too (1.1.0 and 1.1.1). It was retired in 1.2.11 so the phone app gets all the attention; copies already installed keep working but get no more updates.
 
 ## How it works
 
@@ -126,7 +114,7 @@ It's built with [Tauri 2](https://tauri.app): a Rust core and a plain TypeScript
 
 | Path | What's there |
 | --- | --- |
-| `src/` | The page: `main.ts` (screens), `player.ts` (queue, gapless, crossfade, shuffle), `podcasts.ts`, `phone.css` (the phone layout and the parts the desktop shares), `desktop.css` (the desktop layout) |
+| `src/` | The page: `main.ts` (screens), `player.ts` (queue, gapless, crossfade, shuffle), `podcasts.ts`, `phone.css` (the phone layout) |
 | `src-tauri/src/` | The Rust core: YouTube Music, yt-dlp, streaming, database, podcasts, lyrics, downloads, sharing, updates |
 | `src-tauri/android-plugin/` | Android-only parts in Kotlin |
 | `src-tauri/gen/android/` | The Android project |

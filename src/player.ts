@@ -20,6 +20,8 @@ const PRELOAD_AHEAD = 30;
 export const MAX_CROSSFADE = 12;
 /** How long play and pause fade, when that is on, in seconds. */
 const PAUSE_FADE = 0.4;
+/** The most songs of the queue kept for the next launch. */
+const QUEUE_SAVED = 1000;
 
 /** `items` in a random order (Fisher–Yates). */
 export function shuffled<T>(items: T[]): T[] {
@@ -52,7 +54,7 @@ export class Player extends EventTarget {
   private gaplessTimer: number | undefined;
   queue: Track[] = [];
   index = -1;
-  /** Where the queue's list came from, shown as "Playing from" on phones. */
+  /** Where the queue's list came from, shown as "Playing from". */
   from = "";
   shuffle = settings.get("shuffle", false);
   /**
@@ -95,8 +97,8 @@ export class Player extends EventTarget {
   /** Songs queued by hand; they play before the rest of the list. */
   private queued = new WeakSet<Track>();
   /**
-   * Phones: when the list runs out, songs like the last one keep playing, as
-   * in Spotify's Autoplay. The page turns it on; desktops leave it off.
+   * When the list runs out, songs like the last one keep playing, as in
+   * Spotify's Autoplay. The page turns it on.
    */
   autoplay = false;
 
@@ -110,9 +112,10 @@ export class Player extends EventTarget {
   private suggestions: Track[] = [];
   private suggesting = false;
   private warmingSuggestions = false;
-  private filling = false;
-  /** The sleep timer's "end of this song": the music stops when it ends. */
-  stopAtEnd = false;
+  /** Autoplay's request on its way, shared by whatever asks meanwhile, and
+   *  the list it was for. */
+  private filling: { gen: number; done: Promise<boolean> } | null = null;
+  private stopping = false;
   /** Bumped by `playList`, so songs that arrive for an old list are dropped. */
   private listGen = 0;
 
@@ -127,6 +130,18 @@ export class Player extends EventTarget {
     }
     this.restoreQueue();
     this.setupMediaSession();
+  }
+
+  /** The sleep timer's "end of this song": the music stops when it ends. */
+  get stopAtEnd(): boolean {
+    return this.stopping;
+  }
+
+  set stopAtEnd(on: boolean) {
+    this.stopping = on;
+    if (on) clearTimeout(this.gaplessTimer);
+    // An element repeating by itself never ends, and it has to, to stop.
+    this.audio.loop = this.repeat === "one" && !on;
   }
 
   /** The element that is playing. Its events drive the UI; the spare's don't. */
@@ -236,7 +251,7 @@ export class Player extends EventTarget {
     // while the outgoing one is still draining its last chunk.
     if (remaining < 1.5 && ready) {
       this.gaplessTimer = window.setTimeout(() => {
-        if (this.audio === a && !a.paused && this.upcomingIndex() === next) this.load(next, true, true, true);
+        if (this.audio === a && !a.paused && !this.stopAtEnd && this.upcomingIndex() === next) this.load(next, true, true, true);
       }, remaining * 1000);
     }
   }
@@ -268,16 +283,15 @@ export class Player extends EventTarget {
       this.queue = tracks.slice();
     }
     this.suggestions = [];
-    this.load(start, true);
-    this.saveQueue();
-    this.emit("queue");
+    if (this.queue[start]) return this.load(start, true, false);
+    this.index = -1;
+    this.queueChanged();
   }
 
   /** Puts `track` first in line, ahead of songs queued earlier. */
   playNext(track: Track) {
     if (this.index < 0) return this.playList([track], 0);
-    this.queue.splice(this.index + 1, 0, this.queuedCopy(track));
-    this.queueChanged();
+    this.insert(this.index + 1, this.queuedCopy(track));
   }
 
   /**
@@ -288,7 +302,13 @@ export class Player extends EventTarget {
     if (this.index < 0) return this.playList([track], 0);
     let at = this.index + 1;
     while (at < this.queue.length && this.queued.has(this.queue[at])) at++;
-    this.queue.splice(at, 0, this.queuedCopy(track));
+    this.insert(at, this.queuedCopy(track));
+  }
+
+  /** Puts `track` at queue place `at`; songs gone back from keep their place. */
+  private insert(at: number, track: Track) {
+    this.queue.splice(at, 0, track);
+    this.history = this.history.map((h) => (h >= at ? h + 1 : h));
     this.queueChanged();
   }
 
@@ -315,6 +335,7 @@ export class Player extends EventTarget {
     if (i === this.index) return;
     this.queue.splice(i, 1);
     if (i < this.index) this.index--;
+    this.history = this.history.flatMap((h) => (h === i ? [] : [h > i ? h - 1 : h]));
     this.queueChanged();
   }
 
@@ -322,9 +343,15 @@ export class Player extends EventTarget {
     if (from === to) return;
     const [t] = this.queue.splice(from, 1);
     this.queue.splice(to, 0, t);
-    if (this.index === from) this.index = to;
-    else if (from < this.index && to >= this.index) this.index--;
-    else if (from > this.index && to <= this.index) this.index++;
+    // Every place after the song taken out moves back one, and every place
+    // from where it lands moves on one.
+    const moved = (i: number) => {
+      if (i === from) return to;
+      const out = i > from ? i - 1 : i;
+      return out >= to ? out + 1 : out;
+    };
+    this.index = moved(this.index);
+    this.history = this.history.map(moved);
     // A song moved in among the queued songs joins them; one moved out leaves.
     const before = to - 1 === this.index || (to - 1 > this.index && this.isQueued(to - 1));
     if (to > this.index && before && (this.queued.has(t) || this.isQueued(to - 1) || this.isQueued(to + 1))) {
@@ -340,12 +367,17 @@ export class Player extends EventTarget {
     if (this.index < 0) return this.playList(tracks, 0, this.from);
     this.queue = [...this.queue.slice(0, this.index + 1), ...tracks];
     this.unshuffled = null;
+    // Songs gone back from after this one are gone.
+    this.history = this.history.filter((i) => i < this.index);
     this.queueChanged();
   }
 
+  /** Leaves only the playing song, which plays on. */
   clearUpcoming() {
-    this.queue = this.current ? [this.current] : [];
-    this.index = this.current ? 0 : -1;
+    const current = this.current;
+    this.queue = current ? [current] : [];
+    this.index = current ? 0 : -1;
+    this.history = [];
     this.queueChanged();
   }
 
@@ -422,24 +454,35 @@ export class Player extends EventTarget {
    * Autoplay: once the last song of the list plays, adds the playing song's
    * radio to the end. Resolves to whether songs were added.
    */
-  private async fillUp(): Promise<boolean> {
+  private fillUp(): Promise<boolean> {
     const seed = this.current;
     const left = this.queue.length - 1 - this.index;
-    if (!this.autoplay || this.filling || this.repeat !== "off" || left > 0 || !seed?.id.startsWith("yt:")) return false;
-    this.filling = true;
+    if (!this.autoplay || this.repeat !== "off" || left > 0 || !seed?.id.startsWith("yt:")) return Promise.resolve(false);
     const gen = this.listGen;
+    if (this.filling?.gen !== gen) {
+      const filling = { gen, done: this.addRadio(seed, gen) };
+      this.filling = filling;
+      void filling.done.finally(() => this.filling === filling && (this.filling = null));
+    }
+    return this.filling.done;
+  }
+
+  private async addRadio(seed: Track, gen: number): Promise<boolean> {
     try {
-      const more = (await api.recommendations([seed.id], [...this.queue.map((t) => t.id), ...this.hidden])).slice(0, 25);
-      if (gen !== this.listGen || !more.length) return false;
-      more.forEach((t) => this.autoplayed.add(t));
-      this.queue.push(...more);
+      const more = await api.recommendations([seed.id], [...this.queue.map((t) => t.id), ...this.hidden]);
+      // Much can change while it loads: the songs only join the list they
+      // were for, with Autoplay still on and nothing repeating.
+      if (gen !== this.listGen || !this.autoplay || this.repeat !== "off") return false;
+      const known = new Set([...this.queue.map((t) => t.id), ...this.hidden]);
+      const fresh = more.filter((t) => !known.has(t.id)).slice(0, 25);
+      if (!fresh.length) return false;
+      fresh.forEach((t) => this.autoplayed.add(t));
+      this.queue.push(...fresh);
       this.queueChanged();
       return true;
     } catch {
       // Offline, say: the list just ends.
       return false;
-    } finally {
-      this.filling = false;
     }
   }
 
@@ -476,22 +519,6 @@ export class Player extends EventTarget {
 
   seek(seconds: number) {
     if (isFinite(seconds)) this.audio.currentTime = Math.max(0, seconds);
-  }
-
-  setVolume(v: number) {
-    const volume = Math.min(1, Math.max(0, v));
-    for (const el of this.elements) {
-      el.volume = volume;
-      el.muted = false;
-    }
-    settings.set("volume", volume);
-    this.emit("state");
-  }
-
-  toggleMute() {
-    const muted = !this.audio.muted;
-    for (const el of this.elements) el.muted = muted;
-    this.emit("state");
   }
 
   /**
@@ -543,8 +570,10 @@ export class Player extends EventTarget {
   private dropSuggestions() {
     const before = this.queue.length;
     const current = this.current;
+    const kept = this.keepHistory();
     this.queue = this.queue.filter((t, i) => i <= this.index || !this.suggested.has(t));
     this.index = current ? this.queue.indexOf(current) : this.index;
+    kept();
     this.suggestions = [];
     if (this.queue.length !== before) this.queueChanged();
   }
@@ -582,11 +611,12 @@ export class Player extends EventTarget {
         if (!list.length) return;
         const more = await api.recommendations(shuffled(list).slice(0, 5).map((t) => t.id), [...this.queue.map((t) => t.id), ...this.hidden]);
         if (gen !== this.listGen || !this.smart) return;
-        const known = new Set([...this.queue, ...this.suggestions].map((t) => t.id));
+        const known = new Set([...[...this.queue, ...this.suggestions].map((t) => t.id), ...this.hidden]);
         this.suggestions.push(...shuffled(more.filter((t) => !known.has(t.id))));
       }
       // From the back, so the places ahead stay where they were.
       const at = slots();
+      const kept = this.keepHistory();
       for (const i of at.reverse()) {
         const t = this.suggestions.shift();
         if (!t) continue;
@@ -594,6 +624,7 @@ export class Player extends EventTarget {
         this.suggested.add(copy);
         this.queue.splice(i, 0, copy);
       }
+      kept();
       if (at.length) {
         this.queueChanged();
         this.warmSuggestions();
@@ -621,8 +652,21 @@ export class Player extends EventTarget {
     })();
   }
 
+  /** Call before rearranging the queue; the function it returns, called
+   *  after, points Previous back at the same songs wherever they went. */
+  private keepHistory() {
+    const songs = this.history.map((h) => this.queue[h]);
+    return () => {
+      const place = new Map<Track, number>();
+      this.queue.forEach((t, i) => place.has(t) || place.set(t, i));
+      this.history = songs.flatMap((t) => place.get(t) ?? []);
+    };
+  }
+
   private mix() {
-    this.unshuffled = this.queue.slice();
+    const kept = this.keepHistory();
+    // The list's own order; songs queued by hand aren't part of the list.
+    this.unshuffled = this.queue.filter((t) => !this.queued.has(t));
     const next = this.queue.slice(this.index + 1);
     let queuedCount = 0;
     while (queuedCount < next.length && this.queued.has(next[queuedCount])) queuedCount++;
@@ -630,6 +674,7 @@ export class Player extends EventTarget {
     const list = rest.filter((t) => !this.autoplayed.has(t));
     const autoplay = rest.filter((t) => this.autoplayed.has(t));
     this.queue = [...this.queue.slice(0, this.index + 1), ...next.slice(0, queuedCount), ...shuffled(list), ...autoplay];
+    kept();
   }
 
   private unmix() {
@@ -651,9 +696,12 @@ export class Player extends EventTarget {
     if (at < 0) at = own.indexOf(this.queue.slice(0, this.index).reverse().find((t) => known.has(t)) ?? current);
     const before = list.filter((t) => own.indexOf(t) <= at);
     const after = list.filter((t) => own.indexOf(t) > at);
-    this.history = [];
-    this.queue = [...before, current, ...queuedNext, ...after, ...autoplay];
-    this.index = before.length;
+    // Songs added meanwhile and played already stay just behind this one.
+    const played = this.queue.slice(0, this.index).filter((t) => !known.has(t));
+    const kept = this.keepHistory();
+    this.queue = [...before, ...played, current, ...queuedNext, ...after, ...autoplay];
+    this.index = before.length + played.length;
+    kept();
   }
 
   cycleRepeat() {
@@ -661,7 +709,7 @@ export class Player extends EventTarget {
     this.repeat = order[(order.indexOf(this.repeat) + 1) % order.length];
     settings.set("repeat", this.repeat);
     // The element loops by itself, which is seamless.
-    this.audio.loop = this.repeat === "one";
+    this.audio.loop = this.repeat === "one" && !this.stopAtEnd;
     this.emit("state");
   }
 
@@ -691,8 +739,10 @@ export class Player extends EventTarget {
     if (next < 0) {
       this.audio.pause();
       this.audio.currentTime = 0;
-      // Autoplay couldn't add songs earlier (it was off, or offline); try again.
-      if (auto) void this.fillUp().then((added) => added && this.advance(false));
+      // Autoplay couldn't add songs earlier (it was off, offline or still
+      // loading them); try again, and go on only if nothing played meanwhile.
+      const at = this.index;
+      if (auto) void this.fillUp().then((added) => added && this.index === at && this.audio.paused && this.advance(false));
       return;
     }
     this.load(next, true);
@@ -728,7 +778,7 @@ export class Player extends EventTarget {
     this.preloadFailed = null;
     // Full volume, whatever fade this element was last part of.
     this.fadeTo(this.audio, 1, 0);
-    this.audio.loop = this.repeat === "one";
+    this.audio.loop = this.repeat === "one" && !this.stopAtEnd;
     this.setLoading(this.audio.readyState < HTMLMediaElement.HAVE_FUTURE_DATA);
     if (autoplay) {
       void this.ensureGraph();
@@ -881,14 +931,20 @@ export class Player extends EventTarget {
   // ---- persistence & OS integration --------------------------------------
 
   private saveQueue() {
+    // A long queue keeps the songs around the playing one (a few played
+    // ones before it), so the next launch finds the same song.
+    const start = Math.max(0, Math.min(this.index - 100, this.queue.length - QUEUE_SAVED));
+    const tracks = this.queue.slice(start, start + QUEUE_SAVED);
+    const place = new Map<Track, number>();
+    tracks.forEach((t, i) => place.has(t) || place.set(t, i));
     // A shuffled queue keeps the list's own order too, as places in the queue.
-    const own = this.unshuffled?.map((t) => this.queue.indexOf(t)).filter((i) => i >= 0);
-    const suggested = this.queue.flatMap((t, i) => (i < 1000 && this.suggested.has(t) ? [i] : []));
+    const own = this.unshuffled?.flatMap((t) => place.get(t) ?? []);
+    const suggested = tracks.flatMap((t, i) => (this.suggested.has(t) ? [i] : []));
     settings.set("queue", {
-      tracks: this.queue.slice(0, 1000),
-      index: this.index,
+      tracks,
+      index: this.index - start,
       from: this.from,
-      own: own && own.every((i) => i < 1000) ? own : undefined,
+      own,
       suggested: suggested.length ? suggested : undefined,
     });
   }

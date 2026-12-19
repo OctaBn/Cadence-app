@@ -28,32 +28,22 @@ use crate::{db, library, podcasts, AppState};
 
 /// YouTube throttles large single requests, so stream in modest ranges.
 const YT_CHUNK: u64 = 2 * 1024 * 1024;
-/// A song's first range on phones: about 15 seconds of audio, which mobile
-/// networks bring in a fraction of the time 2 MB takes, so it starts sooner.
-#[cfg(target_os = "android")]
+/// A song's first range: about 15 seconds of audio, which mobile networks
+/// bring in a fraction of the time 2 MB takes, so it starts sooner.
 const YT_FIRST_CHUNK: u64 = 256 * 1024;
 const FILE_CHUNK: u64 = 4 * 1024 * 1024;
 /// Stream URLs expire after about six hours; refresh well before that.
 const STREAM_TTL: Duration = Duration::from_secs(3 * 60 * 60);
-/// YouTube's CDN rejects a stream URL with 403 for a moment after it is
-/// issued, so wait this long before first using one, and retry 403s.
-#[cfg(desktop)]
-const URL_WARMUP: Duration = Duration::from_millis(1500);
-/// Phones, where every second before a song starts shows, try a fresh URL at
-/// once (most work straight away) and while it is younger than `URL_FRESH`
-/// retry a refusal every `FRESH_RETRY`, without counting it as a failure.
-#[cfg(target_os = "android")]
-const URL_WARMUP: Duration = Duration::ZERO;
-#[cfg(target_os = "android")]
+/// YouTube's CDN may reject a stream URL with 403 for a moment after it is
+/// issued. Every second before a song starts shows, so a fresh URL is tried at
+/// once (most work straight away) and while it is younger than `URL_FRESH` a
+/// refusal is retried every `FRESH_RETRY`, without counting it as a failure.
 const URL_FRESH: Duration = Duration::from_secs(3);
-#[cfg(target_os = "android")]
 const FRESH_RETRY: Duration = Duration::from_millis(250);
 /// Some URLs YouTube hands out are refused for good. One still refused after
-/// `URL_FRESH` but younger than this never worked: phones get a new one at
+/// `URL_FRESH` but younger than this never worked: a new one is resolved at
 /// once (up to `NEW_URLS` times) instead of waiting on it.
-#[cfg(target_os = "android")]
 const URL_DEAD: Duration = Duration::from_secs(15);
-#[cfg(target_os = "android")]
 const NEW_URLS: u32 = 2;
 const MAX_ATTEMPTS: u32 = 6;
 
@@ -313,7 +303,6 @@ async fn serve_youtube(
             return Ok(response);
         }
     }
-    #[cfg(target_os = "android")]
     let req_end = req_end.or((start == 0).then_some(YT_FIRST_CHUNK - 1));
     Ok(match fetch_youtube(state, id, Quality::Normal, start, req_end).await? {
         Chunk::Partial { mime, body, total } => partial(mime, start, body, total),
@@ -345,14 +334,9 @@ pub async fn fetch_youtube(
 ) -> Result<Chunk, Fail> {
     let bad_gateway = |e: String| (StatusCode::BAD_GATEWAY, e);
     let mut attempt = 1;
-    #[cfg(target_os = "android")]
     let mut new_urls = 0;
     while attempt <= MAX_ATTEMPTS {
         let stream = state.streams.get(&state.ytdlp, id, quality).await.map_err(bad_gateway)?;
-        let age = stream.resolved_at.elapsed();
-        if age < URL_WARMUP {
-            tokio::time::sleep(URL_WARMUP - age).await;
-        }
         let mut end = start + YT_CHUNK - 1;
         if let Some(e) = req_end {
             end = end.min(e);
@@ -376,18 +360,15 @@ pub async fn fetch_youtube(
 
         let status = resp.status();
         if (status == 403 || status == 410) && attempt < MAX_ATTEMPTS {
-            #[cfg(target_os = "android")]
-            {
-                let age = stream.resolved_at.elapsed();
-                if age < URL_FRESH {
-                    tokio::time::sleep(FRESH_RETRY).await;
-                    continue;
-                }
-                if age < URL_DEAD && new_urls < NEW_URLS {
-                    new_urls += 1;
-                    state.streams.invalidate(id, quality);
-                    continue;
-                }
+            let age = stream.resolved_at.elapsed();
+            if age < URL_FRESH {
+                tokio::time::sleep(FRESH_RETRY).await;
+                continue;
+            }
+            if age < URL_DEAD && new_urls < NEW_URLS {
+                new_urls += 1;
+                state.streams.invalidate(id, quality);
+                continue;
             }
             // Halfway through, assume the URL itself went bad and resolve a new one.
             if attempt == MAX_ATTEMPTS / 2 {

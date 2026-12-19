@@ -1,6 +1,5 @@
 //! Running yt-dlp, which resolves YouTube video ids into direct audio stream
-//! URLs. How it runs depends on the platform (see `desktop` and `android`);
-//! reading its output is shared.
+//! URLs. It runs on the phone (`android`); reading its output is here.
 
 use std::time::Duration;
 
@@ -11,13 +10,13 @@ use crate::Track;
 
 #[cfg(target_os = "android")]
 mod android;
-#[cfg(desktop)]
-mod desktop;
+#[cfg(not(target_os = "android"))]
+mod host;
 
 #[cfg(target_os = "android")]
 pub use android::YtDlp;
-#[cfg(desktop)]
-pub use desktop::YtDlp;
+#[cfg(not(target_os = "android"))]
+pub use host::YtDlp;
 
 /// YouTube changes often and old yt-dlp releases stop working, so the copy
 /// Cadence manages is checked for updates this often.

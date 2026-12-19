@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS liked (
 );
 
 -- The user's playlists. `source` is the link a playlist was imported from;
--- `cover` a photo picked as its cover (phones), a file in playlist-covers.
+-- `cover` a photo picked as its cover, a file in playlist-covers.
 CREATE TABLE IF NOT EXISTS playlists (
     id         INTEGER PRIMARY KEY,
     name       TEXT NOT NULL,
@@ -127,20 +127,8 @@ pub fn open(path: &Path) -> rusqlite::Result<Connection> {
     Ok(conn)
 }
 
-pub fn folders(conn: &Connection) -> rusqlite::Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT path FROM folders ORDER BY path COLLATE NOCASE")?;
-    let rows = stmt.query_map([], |r| r.get(0))?;
-    rows.collect()
-}
-
 pub fn add_folder(conn: &Connection, path: &str) -> rusqlite::Result<()> {
     conn.execute("INSERT OR IGNORE INTO folders(path) VALUES (?1)", params![path])?;
-    Ok(())
-}
-
-pub fn remove_folder(conn: &Connection, path: &str) -> rusqlite::Result<()> {
-    conn.execute("DELETE FROM tracks WHERE folder = ?1", params![path])?;
-    conn.execute("DELETE FROM folders WHERE path = ?1", params![path])?;
     Ok(())
 }
 
@@ -191,15 +179,7 @@ fn fts_query(input: &str) -> Option<String> {
 pub fn tracks(conn: &Connection, query: Option<&str>) -> rusqlite::Result<Vec<Track>> {
     const COLS: &str = "t.id, t.title, t.artist, t.album, t.duration, t.has_cover";
     match query.and_then(fts_query) {
-        Some(q) => {
-            let sql = format!(
-                "SELECT {COLS} FROM tracks_fts f JOIN tracks t ON t.id = f.rowid \
-                 WHERE tracks_fts MATCH ?1 ORDER BY rank LIMIT 1000"
-            );
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params![q], row_to_track)?;
-            rows.collect()
-        }
+        Some(q) => matching(conn, &q, 1000),
         None => {
             let sql = format!(
                 "SELECT {COLS} FROM tracks t ORDER BY t.artist COLLATE NOCASE, \
@@ -210,6 +190,26 @@ pub fn tracks(conn: &Connection, query: Option<&str>) -> rusqlite::Result<Vec<Tr
             rows.collect()
         }
     }
+}
+
+/// The best `limit` library songs for a search, or none when it has no
+/// words to look for.
+pub fn search_tracks(conn: &Connection, query: &str, limit: usize) -> rusqlite::Result<Vec<Track>> {
+    fts_query(query).map_or(Ok(Vec::new()), |q| matching(conn, &q, limit))
+}
+
+fn matching(conn: &Connection, fts: &str, limit: usize) -> rusqlite::Result<Vec<Track>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.title, t.artist, t.album, t.duration, t.has_cover FROM tracks_fts f \
+         JOIN tracks t ON t.id = f.rowid WHERE tracks_fts MATCH ?1 ORDER BY rank LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![fts, limit as i64], row_to_track)?;
+    rows.collect()
+}
+
+/// How many songs the library has.
+pub fn track_count(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row("SELECT count(*) FROM tracks", [], |r| r.get(0))
 }
 
 pub fn liked(conn: &Connection) -> rusqlite::Result<Vec<Track>> {
@@ -759,5 +759,30 @@ mod tests {
         assert_eq!(tracks(&conn, Some("renamed")).unwrap().len(), 1);
         conn.execute("DELETE FROM tracks WHERE title = 'Renamed'", []).unwrap();
         assert!(tracks(&conn, Some("renamed")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn library_count_matches_the_songs() {
+        let conn = open_memory();
+        assert_eq!(track_count(&conn).unwrap(), 0);
+        for name in ["a", "b", "c"] {
+            conn.execute("INSERT INTO tracks(path, folder, title, artist, mtime) VALUES (?1, 'f', ?1, 'x', 0)", params![name]).unwrap();
+        }
+        assert_eq!(track_count(&conn).unwrap(), 3);
+        conn.execute("DELETE FROM tracks WHERE path = 'b'", []).unwrap();
+        assert_eq!(track_count(&conn).unwrap(), tracks(&conn, None).unwrap().len() as i64);
+    }
+
+    #[test]
+    fn library_search_takes_only_the_best_few() {
+        let conn = open_memory();
+        for (i, title) in ["Blue Moon", "Blue Sky", "Blue Train", "Blue Note", "Red"].iter().enumerate() {
+            conn.execute("INSERT INTO tracks(path, folder, title, artist, mtime) VALUES (?1, 'f', ?2, 'x', 0)", params![i.to_string(), title]).unwrap();
+        }
+        let best: Vec<String> = search_tracks(&conn, "blue", 3).unwrap().into_iter().map(|t| t.title).collect();
+        let all: Vec<String> = tracks(&conn, Some("blue")).unwrap().into_iter().map(|t| t.title).collect();
+        assert_eq!(all.len(), 4);
+        assert_eq!(best, all[..3]);
+        assert!(search_tracks(&conn, "  ", 3).unwrap().is_empty());
     }
 }

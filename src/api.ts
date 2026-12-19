@@ -30,7 +30,7 @@ export type Shared =
 /** Which of YouTube's audio streams a download saves: about 160, 128 or 70 kbps. */
 export type DownloadQuality = "high" | "normal" | "low";
 
-/** What the phone's lock screen and notification show (Android only). */
+/** What the phone's lock screen and notification show. */
 export interface MediaState {
   active: boolean;
   title: string;
@@ -41,6 +41,8 @@ export interface MediaState {
   duration: number | null;
   position: number;
   playing: boolean;
+  /** Playback speed: 1, or a podcast's chosen speed. */
+  rate: number;
 }
 
 /** Where the music plays on a phone. */
@@ -187,7 +189,7 @@ export interface Playlist {
   name: string;
   source: string | null;
   tracks: Track[];
-  /** A photo picked as the cover (`pcover/<file>`), on phones. */
+  /** A photo picked as the cover (`pcover/<file>`). */
   cover: string | null;
 }
 
@@ -268,25 +270,23 @@ export const api = {
   podcastSpot: (id: string) => invoke<{ position: number; played: boolean } | null>("podcast_spot", { id }),
   /** A YouTube playlist's title and songs (up to 500). */
   youtubePlaylist: (id: string) => invoke<{ title: string; tracks: Track[] }>("youtube_playlist", { id }),
-  /** Phones: whether the internet connection is Wi-Fi or another one that isn't metered. */
+  /** Whether the internet connection is Wi-Fi or another one that isn't metered. */
   unmetered: () => invoke<boolean>("unmetered_network"),
-  /** Phones: where the music plays; null on desktop. Changes arrive as `window.__cadenceOutput`. */
+  /** Where the music plays. Changes arrive as `window.__cadenceOutput`. */
   audioOutput: () => invoke<AudioOutput | null>("audio_output"),
-  /** Phones: opens Android's panel for picking where the music plays. */
+  /** Opens Android's panel for picking where the music plays. */
   pickAudioOutput: () => invoke<void>("audio_output_pick"),
   prefetch: (id: string) => invoke<boolean>("prefetch", { id }),
   ytdlpStatus: () => invoke<YtDlpStatus>("ytdlp_status"),
   mediaState: (state: MediaState) => invoke<void>("media_state", { state }),
   ytdlpInstall: () => invoke<YtDlpStatus>("ytdlp_install"),
   ytdlpUpdate: () => invoke<YtDlpStatus>("ytdlp_update"),
-  libraryFolders: () => invoke<string[]>("library_folders"),
-  libraryAddFolder: (path: string) => invoke<string[]>("library_add_folder", { path }),
-  libraryRemoveFolder: (path: string) => invoke<string[]>("library_remove_folder", { path }),
-  libraryRescan: () => invoke<void>("library_rescan"),
-  libraryTracks: (query?: string) => invoke<Track[]>("library_tracks", { query: query || null }),
-  /** Phones: picks music files (or a folder) and copies them in; null when nothing was picked. */
+  /** With `limit`, only the best few songs for `query`. */
+  libraryTracks: (query?: string, limit?: number) => invoke<Track[]>("library_tracks", { query: query || null, limit: limit ?? null }),
+  libraryCount: () => invoke<number>("library_count"),
+  /** Picks music files (or a folder) and copies them in; null when nothing was picked. */
   musicImport: (folder: boolean) => invoke<MusicImport | null>("music_import", { folder }),
-  /** Phones: deletes an imported song, Cadence's copy included. */
+  /** Deletes an imported song, Cadence's copy included. */
   musicRemove: (id: number) => invoke<void>("music_remove", { id }),
   likedList: () => invoke<Track[]>("liked_list"),
   likedSet: (track: Track, liked: boolean) => invoke<void>("liked_set", { track, liked }),
@@ -299,18 +299,15 @@ export const api = {
   listeningStats: (since: number) => invoke<ListeningStats>("listening_stats", { since }),
   /** Every song ever played. */
   playedIds: () => invoke<string[]>("played_ids"),
-  /** Phones: the navigation bar's height in CSS pixels; the page draws behind it. */
+  /** The navigation bar's height in CSS pixels; the page draws behind it. */
   navBarHeight: () => invoke<number>("nav_bar_height"),
-  /** This version, and a newer one if it's out (phones and Windows). */
+  /** This version, and a newer one if it's out. */
   appUpdateCheck: () => invoke<{ current: string; update: AppUpdate | null }>("app_update_check"),
-  /** Downloads the update and opens the installer (on Windows, the setup
-   *  program, which restarts Cadence). False when Android first wants Cadence
-   *  allowed to install apps (its settings screen opens). */
+  /** Downloads the update and opens the installer. False when Android first
+   *  wants Cadence allowed to install apps (its settings screen opens). */
   appUpdateInstall: () => invoke<boolean>("app_update_install"),
   /** Null when no lyrics were found. */
   lyrics: (track: Track) => invoke<Lyrics | null>("lyrics", { track }),
-  /** Swaps the main window for the mini player, or back. */
-  miniPlayer: (open: boolean) => invoke<void>("mini_player", { open }),
   downloadsList: () => invoke<DownloadItem[]>("downloads_list"),
   /** Returns how many of the tracks were newly queued. */
   downloadAdd: (tracks: Track[], quality: DownloadQuality = "normal") => invoke<number>("download_add", { tracks, quality }),
@@ -323,18 +320,14 @@ export const api = {
   mood: (params: string) => invoke<Shelf[]>("mood", { params }),
   /** The songs with these YouTube ids, in order; ones YouTube doesn't know are left out. */
   songs: (ids: string[]) => invoke<Track[]>("songs", { ids }),
-  /** Phones: opens Android's share sheet with a link to `item`. */
+  /** Opens Android's share sheet with a link to `item`. */
   share: (item: Shared) => invoke<void>("share", { item }),
-  /** Phones: shares a JPEG the page drew (a lyrics card) through Android's share sheet. */
+  /** Shares a JPEG the page drew (a lyrics card) through Android's share sheet. */
   shareImage: (jpeg: Uint8Array) => invoke<void>("share_image", { jpeg: Array.from(jpeg) }),
-  /** Phones: what the link that opened the app shares, once. */
+  /** What the link that opened the app shares, once. */
   sharedLink: () => invoke<(Shared & { quiet: boolean }) | null>("shared_link"),
-  /** The link to `item`; the desktop copies it. */
-  shareLink: (item: Shared) => invoke<string>("share_link", { item }),
   /** What a Cadence, YouTube or YouTube Music link pasted into Search opens; null for other text. */
   openLink: (text: string) => invoke<Shared | null>("open_link", { text }),
-  /** The desktop: saves a JPEG the page drew (a lyrics card) to `path`. */
-  imageSave: (path: string, jpeg: Uint8Array) => invoke<void>("image_save", { path, jpeg: Array.from(jpeg) }),
   /** Songs like `seeds` (YouTube track ids), leaving out the ids in `skip`. */
   recommendations: (seeds: string[], skip: string[]) => invoke<Track[]>("recommendations", { seeds, skip }),
   playlists: () => invoke<PlaylistInfo[]>("playlists_list"),
@@ -343,26 +336,21 @@ export const api = {
   playlistCreate: (name: string, tracks: Track[] = []) => invoke<number>("playlist_create", { name, tracks }),
   playlistRename: (id: number, name: string) => invoke<void>("playlist_rename", { id, name }),
   playlistDelete: (id: number) => invoke<void>("playlist_delete", { id }),
-  /** Phones: picks a photo as the playlist's cover; false when none was picked. */
+  /** Picks a photo as the playlist's cover; false when none was picked. */
   playlistCoverPick: (id: number) => invoke<boolean>("playlist_cover_pick", { id }),
-  /** The desktop: a JPEG the page cut square from a chosen photo, as the playlist's cover. */
-  playlistCoverSet: (id: number, jpeg: Uint8Array) => invoke<void>("playlist_cover_set", { id, jpeg: Array.from(jpeg) }),
   playlistCoverClear: (id: number) => invoke<void>("playlist_cover_clear", { id }),
   /** Returns how many songs were new to the playlist. */
   playlistAdd: (id: number, tracks: Track[]) => invoke<number>("playlist_add", { id, tracks }),
   playlistSetTracks: (id: number, tracks: Track[]) => invoke<void>("playlist_set_tracks", { id, tracks }),
   playlistImport: (link: string) => invoke<ImportResult>("playlist_import", { link }),
-  /** `settings` is the page's settings as JSON. */
-  backupCreate: (path: string, settings: string) => invoke<BackupSummary>("backup_create", { path, settings }),
   backupPeek: (path: string) => invoke<BackupSummary>("backup_peek", { path }),
-  /** Saves a backup named `name` in Downloads (phones) or Documents (desktop) →
-   *  Cadence backups; `auto` keeps only the newest few automatic ones. Returns the folder. */
+  /** Saves a backup named `name` in Downloads → Cadence backups; `auto` keeps only the newest few automatic ones. Returns the folder. */
   backupToFolder: (settings: string, name: string, auto: boolean) => invoke<string>("backup_to_folder", { settings, name, auto }),
-  /** Phones: lets the user pick a backup file; its path for backupPeek and backupRestore, or null. */
+  /** Lets the user pick a backup file; its path for backupPeek and backupRestore, or null. */
   backupPick: () => invoke<string | null>("backup_pick"),
-  /** Phones: who to check for new releases in the background (JSON), or with `on` false, stop. */
+  /** Who to check for new releases in the background (JSON), or with `on` false, stop. */
   releasesWatch: (json: string, on: boolean) => invoke<void>("releases_watch", { json, on }),
-  /** Phones: whether Cadence may notify; Android 13 and newer ask the first time. */
+  /** Whether Cadence may notify; Android 13 and newer ask the first time. */
   notificationsAllow: () => invoke<boolean>("notifications_allow"),
   backupRestore: (path: string, currentSettings: string) =>
     invoke<{ summary: BackupSummary; settings: string; safetyCopy: string }>("backup_restore", { path, currentSettings }),
@@ -393,15 +381,11 @@ const awayListeners: ((away: boolean) => void)[] = [];
 
 /**
  * Runs `fn` when the app goes to the background (true) and comes back (false).
- * On phones the native side reports it: while music is paused in the
- * background the web view is told it is still shown, so that the page isn't
- * frozen (PageHost.kt), and `document.hidden` stays false.
+ * The native side reports it: while music is paused in the background the web
+ * view is told it is still shown, so that the page isn't frozen (PageHost.kt),
+ * and `document.hidden` stays false.
  */
 export function onAway(fn: (away: boolean) => void) {
-  if (!/Android/i.test(navigator.userAgent)) {
-    document.addEventListener("visibilitychange", () => fn(document.hidden));
-    return;
-  }
   awayListeners.push(fn);
   (window as unknown as { __cadenceAway: (away: boolean) => void }).__cadenceAway = (away) =>
     awayListeners.forEach((f) => f(away));

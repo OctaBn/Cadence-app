@@ -11,9 +11,5 @@ export default defineConfig({
   build: {
     target: "es2022",
     outDir: "dist",
-    rollupOptions: {
-      // The mini player is a second window with its own page.
-      input: { main: "index.html", mini: "mini.html" },
-    },
   },
 });

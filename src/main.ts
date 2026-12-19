@@ -1,6 +1,4 @@
-import { emitTo, listen } from "@tauri-apps/api/event";
-import { documentDir, join, pictureDir } from "@tauri-apps/api/path";
-import { open, save } from "@tauri-apps/plugin-dialog";
+import { listen } from "@tauri-apps/api/event";
 import {
   api,
   artUrl,
@@ -30,18 +28,16 @@ import {
   type Track,
   type YtDlpStatus,
 } from "./api";
+import { drifted, type Sent } from "./drift";
 import { icon, mark, MARK, type IconName } from "./icons";
 import { trackListening } from "./listening";
 import { episodeDate, episodeTime, episodeTrack, isEpisode, learn, progress, replay, setSpeed, showOf, speed, SPEEDS, trackPodcasts } from "./podcasts";
-import type { MiniCommand, MiniState } from "./mini-link";
 import { EQ_BANDS, EQ_PRESETS, MAX_CROSSFADE, Player, shuffled } from "./player";
 import { settings } from "./settings";
 
 /**
- * Home, Search, Library and Profile are the phone's tabs and the desktop's
- * sidebar; Settings opens from Profile's gear (and the sidebar's on the
- * desktop). Your music is the songs imported from the phone, or on the desktop
- * the music folders.
+ * Home, Search, Library and Profile are the tabs; Settings opens from
+ * Profile's gear. Your music is the songs imported from the phone.
  */
 type View = "home" | "search" | "library" | "liked" | "music" | "downloads" | "profile" | "settings" | "page";
 
@@ -67,11 +63,8 @@ type Page =
 
 const player = new Player();
 const $ = <T extends HTMLElement = HTMLElement>(sel: string) => document.querySelector(sel) as T;
-/** Phones get their own layout (phone.css): bottom tabs and a full-screen player.
- *  The desktop's (desktop.css) has a sidebar and a Now Playing panel. */
-const phone = /Android/i.test(navigator.userAgent);
-document.documentElement.classList.toggle("phone", phone);
-document.documentElement.classList.toggle("desktop", !phone);
+// The layout (phone.css): bottom tabs and a full-screen player.
+document.documentElement.classList.add("phone");
 // Phones fade covers and photos in once they have loaded (phone.css); this
 // listens before anything is drawn, so no picture is missed.
 document.addEventListener(
@@ -84,9 +77,7 @@ document.addEventListener(
 
 /** Where the app starts and Back ends up. */
 const startView: Exclude<View, "page"> = "home";
-// Phones always open on Home; the desktop returns to where it was.
-let view: View = phone ? startView : settings.get<View>("view", startView);
-if (view === "page") view = startView;
+let view: View = startView;
 let page: Page | null = null;
 /** Where Back goes: earlier views and pages, with their scroll positions. */
 const history: { view: View; page: Page | null; scroll: number }[] = [];
@@ -96,10 +87,9 @@ const liked = new Map<string, Track>();
 const downloads = new Map<string, DownloadItem>();
 /** Which results the search shows. */
 type SearchTab = "songs" | "artists" | "albums" | "podcasts";
-const search = { query: "", results: [] as Track[], loading: false, error: "", token: 0, pages: null as SearchPages | null, shows: null as Show[] | null, tab: "songs" as SearchTab };
+const search = { query: "", results: [] as Track[], shown: "", loading: false, error: "", token: 0, pages: null as SearchPages | null, shows: null as Show[] | null, tab: "songs" as SearchTab };
 let engine: YtDlpStatus | null = null;
 let installing: { downloaded: number; total: number | null } | null = null;
-let scanStatus = "";
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -134,10 +124,13 @@ function toast(message: string, kind: "info" | "error" = "info", action?: { labe
 
 function debounce<A extends unknown[]>(fn: (...a: A) => void, ms: number) {
   let t: number | undefined;
-  return (...a: A) => {
+  const run = (...a: A) => {
     clearTimeout(t);
     t = window.setTimeout(() => fn(...a), ms);
   };
+  /** Drops a call still waiting. */
+  run.cancel = () => clearTimeout(t);
+  return run;
 }
 
 function artHtml(track: Track, size: "sm" | "lg" = "sm"): string {
@@ -157,7 +150,7 @@ function trackRows(tracks: Track[], offset = 0, removeTitle?: string, handle = f
       const i = offset + j;
       const isLiked = liked.has(t.id);
       const gone = unavailable(t);
-      return `<div class="track ${gone ? "unavailable" : ""}" data-i="${i}" data-id="${esc(t.id)}">
+      return `<div class="track ${gone ? "unavailable" : ""} ${t.id === player.current?.id ? "playing" : ""}" data-i="${i}" data-id="${esc(t.id)}">
         <div class="track-art">${artHtml(t)}<span class="track-play">${icon("play", 20)}</span></div>
         <div class="track-main">
           <div class="track-title">${esc(t.title)}</div>
@@ -316,25 +309,29 @@ function mountTrackList(el: HTMLElement, tracks: Track[], opts: ListOptions = {}
   let shown = 0;
   el.innerHTML = "";
   const scroller = $("#view");
-  // Phones move songs by a handle on each row (touch screens don't drag and drop).
-  const handles = phone && Boolean(opts.reorder);
+  // Songs move by a handle on each row (touch screens don't drag and drop).
+  const handles = Boolean(opts.reorder);
   el.classList.toggle("sortable", handles);
   const more = () => {
+    // A page left behind stops listening to the scrolling.
+    if (!el.isConnected) {
+      if (loadMoreRows === more) loadMoreRows = null;
+      return;
+    }
     // Keep adding pages until the list reaches well below the visible area.
-    while (shown < tracks.length && el.isConnected) {
+    // New rows come marked if they're the playing song (`trackRows`).
+    while (shown < tracks.length) {
       const bottom = el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
       if (shown > 0 && bottom > 1200) break;
       el.insertAdjacentHTML("beforeend", trackRows(tracks.slice(shown, shown + PAGE), shown, opts.remove?.title, handles));
       shown = Math.min(tracks.length, shown + PAGE);
     }
-    if (opts.reorder && !phone) el.querySelectorAll(".track").forEach((r) => r.setAttribute("draggable", "true"));
-    markPlaying();
   };
   if (!opts.aside) loadMoreRows = more;
   more();
-  // Phones have no hover to start lookups early: look up the first few songs
-  // now (fewer on mobile data, as each lookup costs some).
-  if (phone && !opts.aside) {
+  // There is no hover to start lookups early: look up the first few songs now
+  // (fewer on mobile data, as each lookup costs some).
+  if (!opts.aside) {
     void api
       .unmetered()
       .catch(() => false)
@@ -376,79 +373,25 @@ function mountTrackList(el: HTMLElement, tracks: Track[], opts: ListOptions = {}
     const i = Number(row.dataset.i);
     openMenu(e, tracks[i], opts.menu?.(i));
   };
-  if (phone) {
-    let row: HTMLElement | null = null;
-    const left = opts.swipeLeft;
-    onSwipe(el, {
-      begin: (e) => !onHandle(e) && (row = rowOf(e)) !== null,
-      move: (dx) => row && (dx < 0 && left ? swipeRow(row, dx, left) : swipeRow(row, Math.max(0, dx), QUEUE_SWIPE)),
-      end: (dx) => {
-        if (!row) return;
-        const i = Number(row.dataset.i);
-        if (dx >= SWIPE_MARK) {
-          player.addToQueue(tracks[i]);
-          toast("Added to queue");
-        } else if (left && dx <= -SWIPE_MARK) {
-          left.run(i);
-        }
-        settleRow(row);
-      },
-    });
-  }
+  let row: HTMLElement | null = null;
+  const left = opts.swipeLeft;
+  onSwipe(el, {
+    begin: (e) => !onHandle(e) && (row = rowOf(e)) !== null,
+    move: (dx) => row && (dx < 0 && left ? swipeRow(row, dx, left) : swipeRow(row, Math.max(0, dx), QUEUE_SWIPE)),
+    end: (dx) => {
+      if (!row) return;
+      const i = Number(row.dataset.i);
+      if (dx >= SWIPE_MARK) {
+        player.addToQueue(tracks[i]);
+        toast("Added to queue");
+      } else if (left && dx <= -SWIPE_MARK) {
+        left.run(i);
+      }
+      settleRow(row);
+    },
+  });
   if (handles && opts.reorder) bindHandles(el, scroller, ".track", opts.reorder, undefined, true);
   else handleListeners.get(el)?.abort();
-  if (opts.reorder) {
-    const reorder = opts.reorder;
-    let from = -1;
-    const clearMarks = () => el.querySelectorAll(".drop-before, .drop-after").forEach((n) => n.classList.remove("drop-before", "drop-after"));
-    const target = (e: DragEvent) => {
-      const row = rowOf(e);
-      if (!row) return null;
-      const r = row.getBoundingClientRect();
-      return { row, after: e.clientY > r.top + r.height / 2 };
-    };
-    el.ondragstart = (e) => {
-      from = Number(rowOf(e)?.dataset.i ?? -1);
-      e.dataTransfer?.setData("text/plain", "");
-    };
-    el.ondragover = (e) => {
-      if (from < 0) return;
-      e.preventDefault();
-      clearMarks();
-      const t = target(e);
-      t?.row.classList.add(t.after ? "drop-after" : "drop-before");
-    };
-    el.ondrop = (e) => {
-      e.preventDefault();
-      clearMarks();
-      const t = target(e);
-      if (t && from >= 0) {
-        let to = Number(t.row.dataset.i) + (t.after ? 1 : 0);
-        if (from < to) to--;
-        if (to !== from) reorder(from, to);
-      }
-      from = -1;
-    };
-    el.ondragend = () => {
-      clearMarks();
-      from = -1;
-    };
-  }
-  // Resolving a YouTube stream takes a few seconds, so start when the pointer
-  // rests on a row; by the time it is clicked the stream is usually ready.
-  let hoverTimer: number | undefined;
-  let hoverRow: HTMLElement | null = null;
-  el.onmouseover = (e) => {
-    const row = rowOf(e);
-    if (row === hoverRow) return;
-    hoverRow = row;
-    clearTimeout(hoverTimer);
-    if (row) hoverTimer = window.setTimeout(() => player.warm(tracks[Number(row.dataset.i)]), 300);
-  };
-  el.onmouseleave = () => {
-    clearTimeout(hoverTimer);
-    hoverRow = null;
-  };
 }
 
 function markPlaying() {
@@ -490,12 +433,11 @@ async function toggleLike(track: Track) {
     b.innerHTML = icon(on ? "heartFilled" : "heart", 18);
   });
   updateNowLike();
-  // Phones: a liked song's hearts pop gently.
-  if (on && phone) {
+  // A liked song's hearts pop gently.
+  if (on) {
     if (player.current?.id === track.id) hearts.push($("#now-like"));
     hearts.forEach((b) => pulse(b, "pop"));
   }
-  renderSidebar();
   if (view === "liked") void renderLiked();
 }
 
@@ -508,7 +450,7 @@ interface MenuItem {
   divider?: boolean;
   /** Leave the menu open; the item replaces its contents (a submenu). */
   keep?: boolean;
-  /** Phones show an icon before each item, and sometimes a second line. */
+  /** An icon before the item, and sometimes a second line. */
   icon?: IconName;
   sub?: string;
   /** A state that is on, such as a liked song (a red heart). */
@@ -560,15 +502,14 @@ let menuAt = { x: 0, y: 0 };
 let menuHead: Track | undefined;
 let inSubmenu = false;
 
-/** Shows `items` at the pointer, or where the menu already is. On phones the
- *  menu is a sheet along the bottom, headed by the song it is for. */
+/** Shows `items` as a sheet along the bottom, headed by the song it is for. */
 function showMenu(items: MenuItem[], x = menuAt.x, y = menuAt.y, head?: Track) {
   menuAt = { x, y };
   menuHead = head ?? (inSubmenu ? menuHead : undefined);
   head = menuHead;
   const menu = $("#menu");
   const top =
-    phone && head
+    head
       ? `<div class="sheet-head">
           <div class="sheet-art">${artHtml(head)}</div>
           <div class="sheet-text"><div class="sheet-title">${esc(head.title)}</div><span class="chip-label">${esc(head.artist)}</span></div>
@@ -578,16 +519,13 @@ function showMenu(items: MenuItem[], x = menuAt.x, y = menuAt.y, head?: Track) {
     top +
     items
       .map((it, i) => {
-        // The desktop's menus are smaller, with the icons but not the second lines.
         const line = !it.icon
           ? esc(it.label)
-          : phone
-            ? `${icon(it.icon, 24)}<span>${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ""}</span>`
-            : `${icon(it.icon, 18)}<span>${esc(it.label)}</span>`;
+          : `${icon(it.icon, 24)}<span>${esc(it.label)}${it.sub ? `<small>${esc(it.sub)}</small>` : ""}</span>`;
         return `${it.divider ? `<hr />` : ""}<button data-i="${i}" class="${it.on ? "on" : ""}">${line}</button>`;
       })
       .join("");
-  menu.classList.toggle("sheet", phone);
+  menu.classList.add("sheet");
   menu.hidden = false;
   const { innerWidth: w, innerHeight: h } = window;
   const r = menu.getBoundingClientRect();
@@ -677,7 +615,7 @@ document.addEventListener("click", (e) => {
 
 // ---- views -----------------------------------------------------------------------
 
-/** Opens one of the sidebar views. Back history starts over. */
+/** Opens one of the tabs' views. Back history starts over. */
 function setView(v: Exclude<View, "page">) {
   history.length = 0;
   shownDepth = 0;
@@ -702,29 +640,28 @@ function changeOrder(id: number, on: boolean) {
   else if (on) openPlaylist(id);
 }
 
-/** Phones: "Change order" in a playlist's menus (two songs or more). */
+/** "Change order" in a playlist's menus (two songs or more). */
 function orderItem(id: number, songs: number): MenuItem[] {
-  return phone && songs > 1 ? [{ label: "Change order", icon: "drag", sub: "Drag songs to move them", run: () => changeOrder(id, true) }] : [];
+  return songs > 1 ? [{ label: "Change order", icon: "drag", sub: "Drag songs to move them", run: () => changeOrder(id, true) }] : [];
 }
 
 function show(v: View, p: Page | null, scroll = 0) {
   view = v;
   page = p;
   if (!(p?.kind === "playlist" && p.id === reordering)) reordering = null;
-  // On phones the full-screen player covers the page that is about to open.
+  // The full-screen player covers the page that is about to open.
   setNowPlayingOpen(false);
-  if (v !== "page") settings.set("view", v);
   markNav();
   const el = $("#view");
   el.scrollTop = 0;
   el.style.removeProperty("--page-art");
   // Lets phone.css give album, artist and playlist pages a glowing header.
   el.dataset.view = p ? p.kind : v;
-  // Phones: a page opened from another slides in from the right, and Back
-  // slides the one before in from the left. Tabs fade (bindTabAnimations).
+  // A page opened from another slides in from the right, and Back slides the
+  // one before in from the left. Tabs fade (bindTabAnimations).
   const dir = Math.sign(history.length - shownDepth);
   shownDepth = history.length;
-  if (phone && dir && !calm()) {
+  if (dir && !calm()) {
     el.animate([{ opacity: 0, transform: `translateX(${dir * 32}px)` }, { opacity: 1, transform: "none" }], { duration: 260, easing: EASE });
   }
   if (v === "home") renderHome();
@@ -756,13 +693,13 @@ function openMusic() {
   show("music", null);
 }
 
-/** Settings opens from the gear on Profile (or the sidebar's on the desktop). */
+/** Settings opens from the gear on Profile. */
 function openSettings() {
   history.push({ view, page, scroll: $("#view").scrollTop });
   show("settings", null);
 }
 
-/** Phones: the downloaded songs open from Settings, and Back returns there. */
+/** The downloaded songs open from Settings, and Back returns there. */
 function openDownloads() {
   history.push({ view, page, scroll: $("#view").scrollTop });
   show("downloads", null);
@@ -780,31 +717,20 @@ function goBack() {
 }
 
 function markNav() {
-  // A phone tab stays lit on the pages opened from it; Liked songs and Your
-  // music belong to Library and Settings to Profile.
+  // A tab stays lit on the pages opened from it; Liked songs and Your music
+  // belong to Library and Settings to Profile.
   const root = history[0]?.view ?? view;
   const tab = root === "liked" || root === "music" ? "library" : root === "settings" ? "profile" : root;
-  // The desktop's sidebar lights what is open: a view, or a playlist, artist or podcast.
-  const open = page && "id" in page ? `${page.kind}:${page.id}` : "";
-  document.querySelectorAll<HTMLElement>(".nav-item").forEach((b) => {
-    const on = b.classList.contains("tab")
-      ? tab === b.dataset.view
-      : b.dataset.view
-        ? view === b.dataset.view
-        : b.dataset.pl
-          ? open === `playlist:${b.dataset.pl}`
-          : !!open && b.dataset.go === open;
-    b.classList.toggle("active", on);
-  });
+  document.querySelectorAll<HTMLElement>(".tab").forEach((b) => b.classList.toggle("active", tab === b.dataset.view));
 }
 
-// ---- phone layout ------------------------------------------------------------------
+// ---- full-screen player ------------------------------------------------------------
 
 /** The full-screen player, opened from the bar above the tabs. */
 function setNowPlayingOpen(open: boolean, animate = true) {
   const bar = $(".player");
   const isOpen = bar.classList.contains("expanded");
-  if (open && phone && !isOpen) {
+  if (open && !isOpen) {
     // Grown out of the small bar, when it shows and sits still (a radio
     // started from a menu may open the player while the bar slides in).
     const still = !bar.classList.contains("idle") && !bar.getAnimations().length;
@@ -1239,7 +1165,6 @@ function showOutput(out: AudioOutput) {
 }
 
 function bindPhone() {
-  if (!phone) return;
   (window as unknown as { __cadenceBack: () => boolean }).__cadenceBack = back;
   setFloatNav(floatNav());
   bindTabAnimations();
@@ -1273,7 +1198,6 @@ function bindPhone() {
   bindDragToClose();
   bindNpInfo();
   bindPullToRefresh();
-  $(".brand").innerHTML = `${mark(28)}<span>cadence</span>`;
   $("#queue-panel h2").textContent = "Queue";
   $("#np-close").onclick = () => setNowPlayingOpen(false);
   $("#q-play").onclick = () => player.toggle();
@@ -1283,14 +1207,13 @@ function bindPhone() {
 }
 
 /**
- * Holding a playlist in Library or on Home (right-clicking it on the desktop,
- * in the sidebar too) offers to play it, copy
- * its songs to another playlist or to Liked songs, rename or delete it.
+ * Holding a playlist in Library or on Home offers to play it, copy its songs
+ * to another playlist or to Liked songs, rename or delete it.
  * Holding Liked songs offers to play it or copy it to a playlist.
  */
 function bindPlaylistHold() {
   const hold = (e: MouseEvent) => {
-    const artist = (e.target as HTMLElement).closest<HTMLElement>('.pl-tile[data-go^="artist:"], .nav-item.pl[data-go^="artist:"]');
+    const artist = (e.target as HTMLElement).closest<HTMLElement>('.pl-tile[data-go^="artist:"]');
     const followed = following.find((a) => `artist:${a.id}` === artist?.dataset.go);
     if (followed) {
       e.preventDefault();
@@ -1305,12 +1228,12 @@ function bindPlaylistHold() {
       );
     }
     const target = (e.target as HTMLElement).closest<HTMLElement>(
-      '.pl-tile[data-go^="playlist:"], .shortcut[data-go^="playlist:"], .pl-tile[data-liked], .shortcut[data-liked], .nav-item.pl[data-pl], .nav-item.pl[data-view="liked"]',
+      '.pl-tile[data-go^="playlist:"], .shortcut[data-go^="playlist:"], .pl-tile[data-liked], .shortcut[data-liked]',
     );
     if (!target) return;
-    const go = target.dataset.go ?? (target.dataset.pl ? `playlist:${target.dataset.pl}` : "");
+    const go = target.dataset.go ?? "";
     const pl = playlists.find((p) => `playlist:${p.id}` === go);
-    if (!pl && !target.matches('[data-liked], [data-view="liked"]')) return;
+    if (!pl && !target.matches("[data-liked]")) return;
     e.preventDefault();
     navigator.vibrate?.(12);
     const name = pl?.name ?? "Liked songs";
@@ -1347,7 +1270,6 @@ function bindPlaylistHold() {
     );
   };
   $("#view").addEventListener("contextmenu", hold);
-  $("#playlists").addEventListener("contextmenu", hold);
 }
 
 /** Spotify-style tabs: a tapped icon gives a little and springs back, and the page fades in. */
@@ -1368,12 +1290,12 @@ function bindTabAnimations() {
 // ---- lock screen and notification controls (Android) -------------------------------
 
 /** Where the controls last saw the song, to notice seeks between updates. */
-let mediaSent = { position: 0, at: 0, playing: false };
+let mediaSent: Sent = { position: 0, at: 0, playing: false, rate: 1 };
 
 function sendMediaState() {
   const t = player.current;
   const a = player.audio;
-  mediaSent = { position: a.currentTime, at: performance.now(), playing: player.playing };
+  mediaSent = { position: a.currentTime, at: performance.now(), playing: player.playing, rate: a.playbackRate };
   void api
     .mediaState({
       active: !!t,
@@ -1384,18 +1306,19 @@ function sendMediaState() {
       duration: isFinite(a.duration) ? a.duration : (t?.duration ?? null),
       position: a.currentTime,
       playing: player.playing,
+      rate: a.playbackRate,
     })
     .catch((e) => console.error("media controls:", e));
 }
 
 function bindMediaControls() {
-  // The controls move their position bar on their own; only songs, play and
-  // pause, and jumps (a seek) need telling.
+  // The controls move their position bar on their own, at the speed they
+  // were told; only songs, play and pause, a new speed and jumps (a seek)
+  // need telling.
   player.addEventListener("track", sendMediaState);
   player.addEventListener("state", sendMediaState);
   player.addEventListener("time", () => {
-    const expected = mediaSent.position + (mediaSent.playing ? (performance.now() - mediaSent.at) / 1000 : 0);
-    if (Math.abs(player.audio.currentTime - expected) > 2) sendMediaState();
+    if (drifted(mediaSent, performance.now(), player.audio.currentTime, player.audio.playbackRate)) sendMediaState();
   });
   (window as unknown as { __cadenceMedia: (command: string, arg: number | string | null) => void }).__cadenceMedia = (command, arg) => {
     if (command === "play") player.play();
@@ -1492,9 +1415,8 @@ function renderCollection() {
   renderPlaylistGrid();
 }
 
-/** Library's grid, and the desktop's sidebar, which lists the same. */
+/** Library's grid. */
 function renderPlaylistGrid() {
-  renderSidebar();
   const el = document.getElementById("pl-grid");
   if (!el) return;
   const tile = (attrs: string, art: string, name: string, sub: string, kind = "") =>
@@ -1532,22 +1454,25 @@ function renderSearch() {
   const clear = $("#q-clear");
   input.value = search.query;
   clear.hidden = !input.value;
-  const run = debounce((q: string) => void doSearch(q), 350);
+  // Typing searches after a pause; Enter and Clear at once, so a pause still
+  // running must not search again after them (nor after leaving Search).
+  const run = debounce((q: string) => input.isConnected && void doSearch(q), 350);
   input.addEventListener("input", () => {
     clear.hidden = !input.value;
     run(input.value);
   });
   clear.onclick = () => {
+    run.cancel();
     input.value = "";
     clear.hidden = true;
     input.focus();
     void doSearch("");
   };
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") void doSearch(input.value);
+    if (e.key !== "Enter") return;
+    run.cancel();
+    void doSearch(input.value);
   });
-  // Phones would pop up the keyboard on every visit.
-  if (!phone) input.focus();
   renderEngineBanner();
   renderResults();
 }
@@ -1555,47 +1480,65 @@ function renderSearch() {
 async function doSearch(q: string) {
   q = q.trim();
   if (q === search.query && search.results.length) return;
+  // Each search has its own token: anything that answers for an older one is dropped.
+  const token = ++search.token;
   // A Cadence, YouTube or YouTube Music link opens what it links to.
   if (/^https?:\/\//i.test(q)) {
     const item = await api.openLink(q).catch(() => null);
-    if (item) return void openShared(item);
+    if (token !== search.token) return;
+    if (item) {
+      // The search before, if any, won't finish now.
+      search.loading = false;
+      return void openShared(item);
+    }
   }
   search.query = q;
   search.error = "";
-  const token = ++search.token;
   search.pages = null;
   search.shows = null;
   if (!q) {
     search.results = [];
+    search.loading = false;
     return renderResults();
   }
   search.loading = true;
   renderResults();
   // Artists, albums and podcasts are found too, shown under their own tabs.
+  // On the Songs tab they only change its top artist: the songs stay put.
   const none: SearchPages = { artists: [], albums: [] };
+  const arrived = () => (search.tab === "songs" ? renderTopArtist() : renderResults());
   void api.searchPages(q).then(
-    (pages) => token === search.token && ((search.pages = pages), renderResults()),
-    () => token === search.token && ((search.pages = none), renderResults()),
+    (pages) => token === search.token && ((search.pages = pages), arrived()),
+    () => token === search.token && ((search.pages = none), arrived()),
   );
   void api.podcastSearch(q).then(
-    (shows) => token === search.token && ((search.shows = shows), renderResults()),
-    () => token === search.token && ((search.shows = []), renderResults()),
+    (shows) => token === search.token && ((search.shows = shows), arrived()),
+    () => token === search.token && ((search.shows = []), arrived()),
   );
   // As in Spotify, your own songs that match come first (liked, downloaded,
-  // in playlists, played a lot, your own files), offline too.
+  // in playlists, played a lot, your own files), offline too. They show as
+  // soon as they're found; YouTube's join them when they come.
   const mine = yourMatches(q);
+  void mine.then((own) => {
+    if (token !== search.token || !search.loading || !own.length) return;
+    search.results = own;
+    search.shown = q;
+    renderResults();
+  });
   try {
     const results = await api.search(q);
     const own = await mine;
     if (token !== search.token) return;
     const ownIds = new Set(own.map((t) => t.id));
     search.results = [...own, ...results.filter((t) => !ownIds.has(t.id))];
+    search.shown = q;
     // The top result is the most likely pick; get it ready.
     if (results[0]) player.warm(results[0]);
   } catch (e) {
     const own = await mine;
     if (token !== search.token) return;
     search.results = own;
+    search.shown = q;
     if (!own.length) search.error = String(e);
   }
   search.loading = false;
@@ -1638,11 +1581,11 @@ function plain(s: string): string {
 }
 
 /** Your songs that match a search: liked, downloaded, in playlists, played,
- *  then your own files (imported on a phone, in music folders on the desktop). */
+ *  then your own imported files. */
 async function yourMatches(q: string): Promise<Track[]> {
   const [saved, files] = await Promise.all([
     api.yourSongs(q, 6).catch(() => [] as Track[]),
-    musicCount ? api.libraryTracks(q).then((t) => t.slice(0, 3), () => [] as Track[]) : Promise.resolve([] as Track[]),
+    musicCount ? api.libraryTracks(q, 3).catch(() => [] as Track[]) : Promise.resolve([] as Track[]),
   ]);
   const seen = new Set<string>();
   return [...saved, ...files].filter((t) => !seen.has(t.id) && seen.add(t.id)).slice(0, 6);
@@ -1732,7 +1675,8 @@ function renderResults() {
     // The song picked plays, then songs like it, as in Spotify.
     mountTrackList(el, search.results, { from: `“${search.query}”`, onPlay: rememberSearch, single: true });
   }
-  el.classList.toggle("dim", search.loading && search.results.length > 0 && search.tab === "songs");
+  // Songs still showing from the search before are dimmed until the new ones come.
+  el.classList.toggle("dim", search.loading && search.shown !== search.query && search.results.length > 0 && search.tab === "songs");
 }
 
 // ---- search history ---------------------------------------------------------------
@@ -1973,7 +1917,7 @@ function renderRecommendations(el: HTMLElement) {
   const loading = recs.state === "loading";
   // The artists show as chips, which update first while new picks load.
   const basis = names.length ? `Because you like ${names.map((n) => `<span class="chip-label">${esc(n)}</span>`).join("")}` : "";
-  el.innerHTML = `${phone && loading ? `<div class="pull-spinner">${spinner(26)}</div>` : ""}
+  el.innerHTML = `${loading ? `<div class="pull-spinner">${spinner(26)}</div>` : ""}
     <div class="recs-head">
       <div><h2>Recommended for you</h2><p>${basis}</p></div>
       <button class="icon-btn" id="recs-refresh" title="New picks" ${loading ? "disabled" : ""}>${icon("refresh", 20)}</button>
@@ -2032,117 +1976,20 @@ async function installYtDlp() {
 }
 
 function renderEngineStatus() {
-  const el = $("#engine-status");
-  if (!engine) {
-    el.textContent = "";
-  } else if (engine.installed) {
-    el.innerHTML = `<span class="dot ${engine.jsRuntime ? "ok" : "warn"}"></span>yt-dlp ${esc(engine.version)}`;
-    el.title = engine.path ?? "";
-  } else {
-    el.innerHTML = `<span class="dot warn"></span>YouTube not set up`;
-  }
-  // Phones show the engine on the Settings tab.
+  // The Settings tab shows the engine.
   if (view === "settings") renderSettings();
-}
-
-/** The desktop's Your music: the music folders and every song in them. */
-async function renderFolders() {
-  $("#view").innerHTML = `${backBar()}
-    <header class="view-head">
-      <span class="head-tile music-tile">${icon("music", 34)}</span>
-      <h1>Your music</h1>
-      <span class="head-count" id="music-count">${count(musicCount, "song")}</span>
-      <div class="head-actions">
-        <button class="btn primary" id="play-music">${icon("play", 18)}Play</button>${shuffleButton("shuffle-music")}
-        <button class="btn add-all" id="add-folder">${icon("folder", 18)}<span>Add a folder</span></button>
-        <button class="icon-btn" id="rescan" title="Look for changes in the folders">${icon("refresh", 20)}</button>
-      </div>
-    </header>
-    <div class="folders" id="folders"></div>
-    <div class="scan-status" id="scan-status">${esc(scanStatus)}</div>
-    <label class="search-box compact">${icon("search", 18)}
-      <input id="lib-q" type="search" placeholder="Find in your music" spellcheck="false" autocomplete="off" />
-    </label>
-    <div class="track-list" id="lib-list"></div>`;
-  bindBack();
-  $("#add-folder").onclick = () => void addFolder();
-  $("#rescan").onclick = () => {
-    scanStatus = "Scanning…";
-    $("#scan-status").textContent = scanStatus;
-    void api.libraryRescan();
-  };
-  const input = $<HTMLInputElement>("#lib-q");
-  input.addEventListener("input", debounce(() => void loadLibraryTracks(input.value), 150));
-  showFolders(await api.libraryFolders());
-  await loadLibraryTracks("");
-}
-
-function showFolders(folders: string[]) {
-  const el = document.getElementById("folders");
-  if (!el) return;
-  el.innerHTML = folders
-    .map((f) => `<span class="chip" title="${esc(f)}">${icon("folder", 16)}<span>${esc(f)}</span><button data-f="${esc(f)}" title="Remove folder">${icon("close", 14)}</button></span>`)
-    .join("");
-  el.onclick = async (e) => {
-    const f = (e.target as HTMLElement).closest<HTMLElement>("button[data-f]")?.dataset.f;
-    if (!f) return;
-    showFolders(await api.libraryRemoveFolder(f));
-    void loadLibraryTracks($<HTMLInputElement>("#lib-q")?.value ?? "");
-  };
-}
-
-/** Picks a music folder and starts scanning it. True once one was added. */
-async function addFolder(): Promise<boolean> {
-  const picked = await open({ directory: true, multiple: false, title: "Add a music folder" });
-  if (typeof picked !== "string") return false;
-  try {
-    showFolders(await api.libraryAddFolder(picked));
-    scanStatus = "Scanning…";
-    const status = document.getElementById("scan-status");
-    if (status) status.textContent = scanStatus;
-    return true;
-  } catch (e) {
-    toast(String(e), "error");
-    return false;
-  }
-}
-
-async function loadLibraryTracks(query: string) {
-  const el = document.getElementById("lib-list");
-  if (!el) return;
-  const tracks = await api.libraryTracks(query.trim());
-  if (!query.trim()) {
-    musicCount = tracks.length;
-    renderPlaylistGrid();
-    const n = document.getElementById("music-count");
-    if (n) n.textContent = count(musicCount, "song");
-  }
-  // Play and Shuffle play what the list shows.
-  const from = "Your music";
-  const play = document.getElementById("play-music");
-  if (play) play.onclick = () => playFromTop(tracks, from);
-  const shuffle = document.getElementById("shuffle-music");
-  if (shuffle) shuffle.onclick = () => shuffleList(tracks, from);
-  if (!tracks.length) {
-    el.innerHTML = query.trim()
-      ? emptyState("search", "No matches", "None of your songs match that.")
-      : emptyState("folder", "No songs of your own yet", "Add a folder with music files (MP3, FLAC, WAV, OGG, M4A), like songs you can't find on YouTube. Cadence plays them from where they are.");
-    return;
-  }
-  mountTrackList(el, tracks, { from });
 }
 
 // ---- your music -------------------------------------------------------------------
 
-/** How many songs of your own there are (imported on a phone, in the music
- *  folders on the desktop); Library shows a tile for them. */
+/** How many songs of your own there are; Library shows a tile for them. */
 let musicCount = 0;
 let musicImporting = false;
 /** How far copying has got, while an import runs. */
 let musicProgress: { done: number; total: number } | null = null;
 
 async function refreshMusicCount() {
-  musicCount = (await api.libraryTracks().catch(() => [])).length;
+  musicCount = await api.libraryCount().catch(() => 0);
   renderPlaylistGrid();
 }
 
@@ -2198,9 +2045,8 @@ function importNote(r: MusicImport, folder: boolean): string {
   return notes.join(" · ");
 }
 
-/** Phones: the songs imported from the phone's own files. The desktop has its folders. */
+/** The songs imported from the phone's own files. */
 async function renderMusic() {
-  if (!phone) return renderFolders();
   const tracks = await api.libraryTracks().catch(() => []);
   if (view !== "music") return;
   musicCount = tracks.length;
@@ -2265,7 +2111,7 @@ async function removeMusic(t: Track) {
 
 async function renderLiked() {
   const tracks = [...liked.values()];
-  // Liked songs opens from Library or Home (or the sidebar), and Back returns there.
+  // Liked songs opens from Library or Home, and Back returns there.
   $("#view").innerHTML = `${backBar()}
     <header class="view-head">
       <span class="head-tile">${icon("heartFilled", 34)}</span>
@@ -2423,9 +2269,8 @@ function onDownload(item: DownloadItem) {
   if (isEpisode(item.track)) refreshEpisodeRows();
   updateDownloadLiked();
   updateDlChip();
-  // Progress alone doesn't change the sidebar's line, or Settings'.
+  // Progress alone doesn't change Settings' line.
   if (item.state !== was) {
-    renderSidebar();
     const note = document.querySelector("#open-downloads small");
     if (note) note.textContent = downloadsNote();
   }
@@ -2440,15 +2285,14 @@ function onDownload(item: DownloadItem) {
 function updatePendingRow(row: HTMLElement, d: DownloadItem) {
   const pct = d.total ? (d.done / d.total) * 100 : 0;
   row.querySelector<HTMLElement>(".dl-bar > div")!.style.width = `${pct}%`;
-  // Phones show a ring that fills, like the redesign's progress.
+  // A ring that fills, like the redesign's progress.
   row.querySelector<SVGElement>(".dl-ring .arc")?.setAttribute("stroke-dasharray", `${(37.7 * pct) / 100} 37.7`);
   const status = row.querySelector(".dl-status")!;
   if (d.state === "queued") status.textContent = "Waiting";
-  else if (phone) status.textContent = d.total ? `Downloading · ${Math.floor(pct)}%` : "Downloading";
-  else status.textContent = d.total ? `${formatBytes(d.done)} of ${formatBytes(d.total)}` : "Starting…";
+  else status.textContent = d.total ? `Downloading · ${Math.floor(pct)}%` : "Downloading";
 }
 
-/** Downloads swiped away on a phone, kept for a few seconds in case of Undo. */
+/** Downloads swiped away, kept for a few seconds in case of Undo. */
 const removing = new Map<string, number>();
 
 function renderDownloads() {
@@ -2460,29 +2304,28 @@ function renderDownloads() {
   const scroll = $("#view").scrollTop;
   const ring = `<svg class="dl-ring" width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="var(--line)" stroke-width="2.4"/><circle class="arc" cx="8" cy="8" r="6" fill="none" stroke="var(--red)" stroke-width="2.4" stroke-linecap="round" stroke-dasharray="0 37.7" transform="rotate(-90 8 8)"/></svg>`;
   const sub = tracks.length ? `<p class="view-sub">${count(tracks.length, "song")} · ${formatBytes(bytes)} · plays without an internet connection</p>` : "";
-  // Phones put the summary between the title and the buttons, and open the page from Settings.
-  $("#view").innerHTML = `${phone ? backBar() : ""}
+  // The summary sits between the title and the buttons; the page opens from Settings.
+  $("#view").innerHTML = `${backBar()}
     <header class="view-head">
       <h1>Downloads</h1>
-      ${phone ? sub : ""}
-      <div class="head-actions">${tracks.length ? `<button class="btn primary" id="play-downloads">${icon("play", 18)}${phone ? "Play" : "Play all"}</button>${shuffleButton("shuffle-downloads")}` : ""}</div>
+      ${sub}
+      <div class="head-actions">${tracks.length ? `<button class="btn primary" id="play-downloads">${icon("play", 18)}Play</button>${shuffleButton("shuffle-downloads")}` : ""}</div>
     </header>
-    ${phone ? "" : sub}
     ${
       pending.length
         ? `<section class="dl-pending">
-        <h2>${phone ? `In progress · ${pending.length}` : "Downloading"}</h2>
+        <h2>In progress · ${pending.length}</h2>
         ${pending
           .map(
             (d) => `<div class="dl-row" data-id="${esc(d.track.id)}">
             <div class="q-art">${artHtml(d.track)}</div>
-            <div class="q-text"><div class="q-title">${esc(d.track.title)}</div><div class="q-artist">${phone ? `${ring}<span class="dl-status"></span>` : esc(d.track.artist)}</div></div>
-            <div class="dl-progress"><div class="dl-bar"><div></div></div>${phone ? "" : `<span class="dl-status"></span>`}</div>
+            <div class="q-text"><div class="q-title">${esc(d.track.title)}</div><div class="q-artist">${ring}<span class="dl-status"></span></div></div>
+            <div class="dl-progress"><div class="dl-bar"><div></div></div></div>
             <button class="icon-btn tiny" data-cancel title="Cancel">${icon("close", 16)}</button>
           </div>`,
           )
           .join("")}
-      </section>${phone && tracks.length ? `<h2 class="section-label">Downloaded</h2>` : ""}`
+      </section>${tracks.length ? `<h2 class="section-label">Downloaded</h2>` : ""}`
         : ""
     }
     <div class="track-list" id="dl-list"></div>`;
@@ -2495,9 +2338,7 @@ function renderDownloads() {
   if (!tracks.length) {
     el.innerHTML = pending.length
       ? ""
-      : phone
-        ? emptyState("download", "Nothing downloaded yet", "Tap ⋮ on any song and choose Download to keep it for listening without internet. Liked songs can all be downloaded at once.")
-        : emptyState("download", "No downloads yet", "Right-click a song and choose Download to keep it for offline listening. Liked songs can all be downloaded at once.");
+      : emptyState("download", "Nothing downloaded yet", "Tap ⋮ on any song and choose Download to keep it for listening without internet. Liked songs can all be downloaded at once.");
   } else {
     const from = "Downloads";
     mountTrackList(el, tracks, {
@@ -2553,12 +2394,11 @@ function downloadPct(d: DownloadItem): number {
 }
 
 /**
- * Phones: while songs download, a chip in the top-right corner shows how
+ * While songs download, a chip in the top-right corner shows how
  * many are left, with a ring for the one being saved. Tapped, it opens a
  * small panel with each song's progress (dl-panel).
  */
 function updateDlChip() {
-  if (!phone) return;
   let chip = document.getElementById("dl-chip");
   if (!chip) {
     chip = document.createElement("button");
@@ -2901,7 +2741,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
       // What the list shows, found and sorted; the hero's Play plays it.
       const shown: Track[] = [];
       if (!pl.tracks.length) {
-        el.innerHTML = emptyState("playlist", "This playlist is empty", phone ? "Tap ⋮ on any song and choose Add to playlist." : "Right-click any song and choose Add to playlist.");
+        el.innerHTML = emptyState("playlist", "This playlist is empty", "Tap ⋮ on any song and choose Add to playlist.");
       } else {
         const save = (tracks: Track[]) => void savePlaylist(pl.id, tracks);
         const without = (i: number) => pl.tracks.filter((t) => t !== shown[i]);
@@ -2919,10 +2759,10 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
                 toast(`Removed from ${pl.name}`, "info", { label: "Undo", run: () => save(pl.tracks) });
               },
             },
-            // Dragging only makes sense in the playlist's own order. Phones show
-            // handles only after "Change order", so a stray touch can't move songs.
+            // Dragging only makes sense in the playlist's own order. Handles show
+            // only after "Change order", so a stray touch can't move songs.
             reorder:
-              (!phone || reordering === pl.id) && list.length === pl.tracks.length && list.every((t, i) => t === pl.tracks[i])
+              reordering === pl.id && list.length === pl.tracks.length && list.every((t, i) => t === pl.tracks[i])
                 ? (from, to) => {
                     const tracks = pl.tracks.slice();
                     const [moved] = tracks.splice(from, 1);
@@ -2992,15 +2832,11 @@ function renderSettings() {
       ${toggle("fade-pause", "fade", "Fade on play and pause", "Music fades in and out instead of stopping at once", player.fadePause)}
       ${toggle("autoplay", "autoplay", "Autoplay", "When a song or list ends, similar songs keep playing", player.autoplay)}
     </div>
-    ${
-      phone
-        ? `<h2 class="section-label">Look</h2>
+    <h2 class="section-label">Look</h2>
     <div class="box">
       ${toggle("float-nav", "floatBar", "Floating tab bar", "The tabs join the playing song in one see-through bubble", floatNav())}
-    </div>`
-        : ""
-    }
-    ${phone ? `<h2 class="section-label">Downloads</h2><div class="box">${row("open-downloads", "downloadDone", "Downloaded songs", downloadsNote())}</div>` : ""}
+    </div>
+    <h2 class="section-label">Downloads</h2><div class="box">${row("open-downloads", "downloadDone", "Downloaded songs", downloadsNote())}</div>
     <h2 class="section-label">Download quality</h2>
     <div class="box" id="dl-quality">
       ${QUALITIES.map(
@@ -3013,35 +2849,19 @@ function renderSettings() {
     <h2 class="section-label">Automatic downloads</h2>
     <div class="box">
       ${toggle("auto-liked", "download", "Download liked songs", "Songs you like download by themselves", settings.get("autoDownloadLiked", false))}
-      ${phone ? toggle("auto-data", "mobileData", "Use mobile data", "Also download when you're not on Wi-Fi. Songs can take a lot of data", autoOnData()) : ""}
+      ${toggle("auto-data", "mobileData", "Use mobile data", "Also download when you're not on Wi-Fi. Songs can take a lot of data", autoOnData())}
     </div>
-    <p class="setting-note">${
-      phone
-        ? "Playlists can download by themselves too: hold one in Library, or tap ⋮ on its page, and pick Download automatically."
-        : "Playlists can download by themselves too: right-click one, or click ⋯ on its page, and pick Download automatically."
-    }</p>
+    <p class="setting-note">Playlists can download by themselves too: hold one in Library, or tap ⋮ on its page, and pick Download automatically.</p>
     <h2 class="section-label">Your music</h2>
-    ${
-      phone
-        ? `<div class="box">
+    <div class="box">
       ${row("import-files", "music", "Import songs…", "Add music files from this phone")}
       ${row("import-folder", "folder", "Import a folder…", "Every song in a folder and the folders inside it")}
     </div>
-    <p class="setting-note">Cadence keeps its own copy of each song, so it stays even if the original moves. Find them in Library, under Your music.</p>`
-        : `<div class="box">
-      ${row("add-folder", "folder", "Add a folder…", "Every song in it, and in the folders inside")}
-      ${row("open-music", "music", "Your music", count(musicCount, "song"))}
-    </div>
-    <p class="setting-note">Songs play from where they are, and changes in the folders show up by themselves.</p>`
-    }
-    ${
-      phone
-        ? `<h2 class="section-label">Notifications</h2>
+    <p class="setting-note">Cadence keeps its own copy of each song, so it stays even if the original moves. Find them in Library, under Your music.</p>
+    <h2 class="section-label">Notifications</h2>
     <div class="box">
       ${toggle("release-alerts", "bell", "New releases", "When artists and podcasts you follow put out something new", settings.get("releaseAlerts", true))}
-    </div>`
-        : ""
-    }
+    </div>
     <h2 class="section-label">Hidden songs</h2>
     <div class="box">
       ${row("hidden-songs", "hide", "Songs you don't want to hear", hiddenSongs.length ? count(hiddenSongs.length, "song") : "None yet · ⋮ on a song → Don't play this song")}
@@ -3049,7 +2869,7 @@ function renderSettings() {
     <h2 class="section-label">Backup</h2>
     <div class="box">
       ${toggle("auto-backup", "restore", "Back up automatically", autoBackupNote(), settings.get("autoBackup", true))}
-      ${row("backup", "upload", "Back up now", phone ? "Save playlists, likes and stats in Downloads" : "Save playlists and likes to a file")}
+      ${row("backup", "upload", "Back up now", "Save playlists, likes and stats in Downloads")}
       ${row("restore", "restore", "Restore from a backup…", "Load playlists and likes from a file")}
     </div>
     <h2 class="section-label">App</h2>
@@ -3072,15 +2892,13 @@ function renderSettings() {
   };
   bindToggle("fade-pause", () => (player.setFadePause(!player.fadePause), player.fadePause));
   bindToggle("autoplay", () => (player.setAutoplay(!player.autoplay), player.autoplay));
-  if (phone) bindToggle("float-nav", () => setFloatNav(!floatNav()));
-  if (phone) {
-    bindToggle("auto-data", () => {
-      const on = !autoOnData();
-      settings.set("autoDownloadData", on);
-      if (on) void autoDownload();
-      return on;
-    });
-  }
+  bindToggle("float-nav", () => setFloatNav(!floatNav()));
+  bindToggle("auto-data", () => {
+    const on = !autoOnData();
+    settings.set("autoDownloadData", on);
+    if (on) void autoDownload();
+    return on;
+  });
   bindToggle("auto-liked", () => {
     const on = !settings.get("autoDownloadLiked", false);
     settings.set("autoDownloadLiked", on);
@@ -3094,29 +2912,22 @@ function renderSettings() {
     settings.set("downloadQuality", picked.dataset.quality);
     document.querySelectorAll("#dl-quality [data-quality]").forEach((b) => b.setAttribute("aria-pressed", String(b === picked)));
   };
-  if (phone) {
-    $("#import-files").onclick = () => void importMusic(false);
-    $("#import-folder").onclick = () => void importMusic(true);
-  } else {
-    $("#add-folder").onclick = () => void addFolder().then((added) => added && openMusic());
-    $("#open-music").onclick = openMusic;
-  }
-  if (phone) $("#open-downloads").onclick = openDownloads;
+  $("#import-files").onclick = () => void importMusic(false);
+  $("#import-folder").onclick = () => void importMusic(true);
+  $("#open-downloads").onclick = openDownloads;
   bindToggle("auto-backup", () => {
     const on = !settings.get("autoBackup", true);
     settings.set("autoBackup", on);
     if (on) void autoBackup();
     return on;
   });
-  if (phone) {
-    bindToggle("release-alerts", () => {
-      const on = !settings.get("releaseAlerts", true);
-      settings.set("releaseAlerts", on);
-      watchReleases();
-      if (on) void api.notificationsAllow().then((ok) => ok || toast("Turn on notifications for Cadence in Android's settings"), () => {});
-      return on;
-    });
-  }
+  bindToggle("release-alerts", () => {
+    const on = !settings.get("releaseAlerts", true);
+    settings.set("releaseAlerts", on);
+    watchReleases();
+    if (on) void api.notificationsAllow().then((ok) => ok || toast("Turn on notifications for Cadence in Android's settings"), () => {});
+    return on;
+  });
   $("#hidden-songs").onclick = (e) => {
     if (!hiddenSongs.length) return toast("No hidden songs. Tap ⋮ on a song and pick Don't play this song");
     menuUnder(
@@ -3181,8 +2992,7 @@ function releaseNotes(text: string): string {
     .replace(/\n/g, "<br>");
 }
 
-/** Downloads the update and opens Android's installer, or on Windows runs the
- *  setup program, which closes Cadence and starts it again. True once the
+/** Downloads the update and opens Android's installer. True once the
  *  installer (or Android's permission screen) is up. */
 async function installAppUpdate(status: (text: string) => void): Promise<boolean> {
   const stop = await listen<{ downloaded: number; total: number }>("update-progress", (e) => {
@@ -3190,8 +3000,6 @@ async function installAppUpdate(status: (text: string) => void): Promise<boolean
     status((updating = total ? `Downloading… ${Math.floor((downloaded / total) * 100)}%` : `Downloading… ${formatBytes(downloaded)}`));
     renderAppBox();
   });
-  // Windows: the setup program is running and closes Cadence in a moment.
-  let installing = false;
   try {
     status((updating = "Downloading…"));
     renderAppBox();
@@ -3199,14 +3007,11 @@ async function installAppUpdate(status: (text: string) => void): Promise<boolean
     if (!opened) {
       installPending = true;
       toast("Allow Cadence to install updates, then come back");
-    } else if (!phone) {
-      installing = true;
-      toast("Installing the update · Cadence restarts by itself");
     }
     return true;
   } finally {
     stop();
-    updating = installing ? "Installing…" : null;
+    updating = null;
     renderAppBox();
   }
 }
@@ -3244,7 +3049,7 @@ function floatNav(): boolean {
 
 function setFloatNav(on: boolean): boolean {
   settings.set("floatNav", on);
-  document.documentElement.classList.toggle("float-nav", phone && on);
+  document.documentElement.classList.toggle("float-nav", on);
   return on;
 }
 
@@ -3318,10 +3123,10 @@ async function showYear() {
     title: `Your ${year} in music`,
     // A data link: the app's content rules let pictures come from those, not from blobs.
     body: `<img class="year-card" src="${card.toDataURL("image/jpeg", 0.85)}" alt="" />`,
-    ok: phone ? "Share" : "Save picture",
+    ok: "Share",
     cancel: "Close",
     onSubmit: async () => {
-      await sharePicture(jpeg, `Cadence ${year} in music`);
+      await sharePicture(jpeg);
       return true;
     },
   });
@@ -3943,9 +3748,6 @@ function sleepNote(): string | null {
 
 /** Now Playing's small line over the list's name shows a moon and the time left. */
 function showSleep() {
-  // The desktop's Now Playing panel says it in its header.
-  const head = document.getElementById("np-panel-from");
-  if (head) head.textContent = sleepNote() ?? (player.from || "Now playing");
   const from = document.getElementById("np-from");
   const label = from?.querySelector("span");
   if (!from || !label) return;
@@ -4009,7 +3811,7 @@ function autoItem(id: number): MenuItem {
     run: () => {
       autoLists = on ? autoLists.filter((l) => l !== id) : [...autoLists, id];
       settings.set("autoDownloadLists", autoLists);
-      toast(on ? "Stopped downloading automatically" : phone && !autoOnData() ? "Downloads automatically on Wi-Fi" : "Downloads automatically");
+      toast(on ? "Stopped downloading automatically" : !autoOnData() ? "Downloads automatically on Wi-Fi" : "Downloads automatically");
       if (!on) void autoDownload();
     },
   };
@@ -4126,13 +3928,12 @@ async function refreshFollowedShows() {
 }
 
 /**
- * Phones: hands Android the artists and podcasts you follow, so it can check
+ * Hands Android the artists and podcasts you follow, so it can check
  * for new releases twice a day and notify, with Cadence closed too
  * (Releases.kt). The first time there's someone to watch, Android 13 and
  * newer ask whether Cadence may notify.
  */
 function watchReleases() {
-  if (!phone) return;
   const on = settings.get("releaseAlerts", true) && (following.length > 0 || followedShows.length > 0);
   const json = JSON.stringify({
     artists: following.map((a) => ({ id: a.id, name: a.name })),
@@ -4352,13 +4153,10 @@ function onShare(fn: () => void) {
   document.querySelector<HTMLElement>('[data-hero="share"]')?.addEventListener("click", fn);
 }
 
-/** Opens Android's share sheet with a link other Cadence users can open.
- *  The desktop copies the link instead. */
+/** Opens Android's share sheet with a link other Cadence users can open. */
 async function share(item: Shared) {
   try {
-    if (phone) return await api.share(item);
-    await navigator.clipboard.writeText(await api.shareLink(item));
-    toast("Link copied · paste it anywhere");
+    await api.share(item);
   } catch (e) {
     toast(String(e), "error");
   }
@@ -4381,7 +4179,7 @@ async function openSharedLink() {
   if (item) await openShared(item, item.quiet);
 }
 
-/** Opens a shared item (on the desktop, a link pasted into Search) and plays
+/** Opens a shared item (a link pasted into Search too) and plays
  *  it; `quiet` (a new release notification) only opens its page. */
 async function openShared(item: Shared, quiet = false) {
   $("#menu").hidden = true;
@@ -4430,37 +4228,9 @@ async function refreshPlaylists() {
   } catch (e) {
     toast(`Could not load playlists: ${e}`, "error");
   }
-  // Library and Home list them, and the desktop's sidebar.
+  // Library and Home list them.
   renderPlaylistGrid();
   renderShortcuts();
-}
-
-/**
- * The desktop's sidebar under Your Library, as in Spotify: Liked songs,
- * Downloads and Your music, then the playlists (pinned first), the artists
- * and the podcasts you follow.
- */
-function renderSidebar() {
-  if (phone) return;
-  const row = (attrs: string, art: string, name: string, sub: string, round = false) =>
-    `<button class="nav-item pl" ${attrs} title="${name}">
-      <span class="pl-art ${round ? "round" : ""}">${art}</span>
-      <span class="pl-text"><span class="pl-name">${name}</span><span class="pl-sub">${sub}</span></span>
-    </button>`;
-  const img = (url: string | null, fallback: IconName) => (url ? `<img src="${esc(imgUrl(url))}" alt="" draggable="false" />` : icon(fallback, 18));
-  const saving = pendingDownloads().length;
-  const saved = [...downloads.values()].filter((d) => d.state === "done").length;
-  $("#playlists").innerHTML = [
-    row(`data-view="liked"`, `<span class="liked-art">${icon("heartFilled", 18)}</span>`, "Liked songs", `Playlist · ${count(liked.size, "song")}`),
-    row(`data-view="downloads"`, `<span class="liked-art dl-art">${icon("download", 18)}</span>`, "Downloads", saving ? `Downloading · ${saving} left` : count(saved, "song")),
-    row(`data-view="music"`, `<span class="liked-art music-art">${icon("music", 18)}</span>`, "Your music", musicCount ? count(musicCount, "song") : "Songs on this computer"),
-    ...playlists.map((p) =>
-      row(`data-pl="${p.id}"`, playlistArt(p, 18), esc(p.name), `${pinned.includes(p.id) ? icon("pin", 12) : ""}Playlist · ${count(p.count, "song")}`),
-    ),
-    ...following.map((a) => row(`data-go="artist:${esc(a.id)}"`, img(a.thumbnail, "person"), esc(a.name), "Artist", true)),
-    ...followedShows.map((s) => row(`data-go="podcast:${esc(s.id)}"`, img(s.artwork, "podcast"), esc(s.title), `Podcast${s.author ? ` · ${esc(s.author)}` : ""}`)),
-  ].join("");
-  markNav();
 }
 
 function openPlaylist(id: number) {
@@ -4487,45 +4257,12 @@ function coverItems(id: number, custom: boolean): MenuItem[] {
 async function changeCover(id: number, clear = false) {
   try {
     if (clear) await api.playlistCoverClear(id);
-    else if (!phone) {
-      const jpeg = await pickCover();
-      if (!jpeg) return;
-      await api.playlistCoverSet(id, jpeg);
-    } else if (!(await api.playlistCoverPick(id))) return;
+    else if (!(await api.playlistCoverPick(id))) return;
   } catch (e) {
     return toast(String(e), "error");
   }
   await refreshPlaylists();
   refreshPlaylistPage(id);
-}
-
-/**
- * The desktop: a photo picked in the file dialog, cut square from its middle
- * and scaled to 640 px as a JPEG, as Android's photo picker does on phones
- * (Pictures.kt). Null when none was picked.
- */
-function pickCover(): Promise<Uint8Array | null> {
-  return new Promise((done) => {
-    const input = Object.assign(document.createElement("input"), { type: "file", accept: "image/*" });
-    input.onchange = async () => {
-      const file = input.files?.[0];
-      if (!file) return done(null);
-      try {
-        const bitmap = await createImageBitmap(file);
-        const side = Math.min(bitmap.width, bitmap.height);
-        const size = Math.min(640, side);
-        const canvas = Object.assign(document.createElement("canvas"), { width: size, height: size });
-        canvas.getContext("2d")!.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, size, size);
-        const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.88));
-        done(blob ? new Uint8Array(await blob.arrayBuffer()) : null);
-      } catch {
-        toast("That picture can't be used", "error");
-        done(null);
-      }
-    };
-    input.oncancel = () => done(null);
-    input.click();
-  });
 }
 
 /** Re-renders the page if it shows this playlist, keeping the scroll spot. */
@@ -4643,29 +4380,15 @@ async function importSummary(r: ImportResult) {
 
 // ---- backup ------------------------------------------------------------------------
 
-const BACKUP_FILTER = [{ name: "Cadence backup", extensions: ["cadence-backup"] }];
-
 function backupContents(s: BackupSummary): string {
   return [count(s.playlists, "playlist"), count(s.liked, "liked song"), count(s.libraryTracks, "library song"), count(s.downloads, "download record")].join(", ");
 }
 
 async function backUp() {
-  // Phones save it in Downloads → Cadence backups, where the file picker finds it again.
-  if (phone) {
-    try {
-      await api.backupToFolder(settings.exportAll(), `Cadence backup ${stamp(true)}.cadence-backup`, false);
-      toast("Backup saved in Downloads → Cadence backups");
-    } catch (e) {
-      toast(`Backup failed: ${e}`, "error");
-    }
-    return;
-  }
-  const name = `Cadence backup ${new Date().toISOString().slice(0, 10)}.cadence-backup`;
-  const path = await save({ title: "Save a backup", defaultPath: await join(await documentDir(), name), filters: BACKUP_FILTER });
-  if (!path) return;
+  // Saved in Downloads → Cadence backups, where the file picker finds it again.
   try {
-    const s = await api.backupCreate(path, settings.exportAll());
-    toast(`Backed up ${backupContents(s)}`);
+    await api.backupToFolder(settings.exportAll(), `Cadence backup ${stamp(true)}.cadence-backup`, false);
+    toast("Backup saved in Downloads → Cadence backups");
   } catch (e) {
     toast(`Backup failed: ${e}`, "error");
   }
@@ -4673,9 +4396,7 @@ async function backUp() {
 
 async function restoreBackup() {
   // Android's file picker hands out links Rust can't read; the plugin copies the file picked.
-  const path = phone
-    ? await api.backupPick().catch((e) => (toast(String(e), "error"), null))
-    : await open({ title: "Restore a backup", multiple: false, directory: false, defaultPath: await documentDir(), filters: BACKUP_FILTER });
+  const path = await api.backupPick().catch((e) => (toast(String(e), "error"), null));
   if (typeof path !== "string") return;
   let s: BackupSummary;
   try {
@@ -4686,7 +4407,7 @@ async function restoreBackup() {
   const when = new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const ok = await confirmBox({
     title: "Restore this backup?",
-    body: `It's from ${esc(when)} and has ${backupContents(s)}.</p><p>It replaces your current playlists, liked songs, library list and settings. What you have now is saved first, so you can go back to it. Downloaded songs that aren't on this ${phone ? "phone" : "PC"} need downloading again.`,
+    body: `It's from ${esc(when)} and has ${backupContents(s)}.</p><p>It replaces your current playlists, liked songs, library list and settings. What you have now is saved first, so you can go back to it. Downloaded songs that aren't on this phone need downloading again.`,
     ok: "Restore",
     danger: true,
   });
@@ -4714,8 +4435,7 @@ function stamp(time = false): string {
   return time ? `${day} ${p(d.getHours())}-${p(d.getMinutes())}` : day;
 }
 
-/** Makes this week's backup in Downloads (phones) or Documents (desktop) →
- *  Cadence backups, keeping the last four (backup_to_folder). Quiet: a
+/** Makes this week's backup in Downloads → Cadence backups, keeping the last four (backup_to_folder). Quiet: a
  *  failed one is tried again next time. */
 async function autoBackup() {
   if (!settings.get("autoBackup", true) || Date.now() - settings.get("lastAutoBackup", 0) < BACKUP_EVERY) return;
@@ -4731,9 +4451,8 @@ async function autoBackup() {
 
 function autoBackupNote(): string {
   const last = settings.get("lastAutoBackup", 0);
-  const where = phone ? "Downloads → Cadence backups" : "Documents → Cadence backups";
   const when = last ? ` · last on ${new Date(last).toLocaleDateString(undefined, { day: "numeric", month: "short" })}` : "";
-  return `Every week, in ${where}; the last 4 are kept${when}`;
+  return `Every week, in Downloads → Cadence backups; the last 4 are kept${when}`;
 }
 
 // ---- songs you don't want to hear ---------------------------------------------------
@@ -4867,76 +4586,18 @@ async function confirmBox(o: { title: string; body: string; ok: string; danger?:
 
 // ---- side panel ----------------------------------------------------------------
 
-/** The right-hand panel shows the queue or the lyrics, one at a time. */
-/** What the right-hand column shows: the queue, the lyrics, or (desktop) Now Playing. */
-type Side = "queue" | "lyrics" | "now" | null;
+/** The queue or the lyrics, as a full-screen sheet; one at a time. */
+type Side = "queue" | "lyrics" | null;
 let side: Side = null;
 
 function setSidePanel(next: Side) {
   side = next;
   $("#queue-panel").hidden = next !== "queue";
   $("#lyrics-panel").hidden = next !== "lyrics";
-  $("#now-panel").hidden = next !== "now";
   $("#btn-queue").classList.toggle("on", next === "queue");
   $("#btn-lyrics").classList.toggle("on", next === "lyrics");
-  $("#btn-now").classList.toggle("on", next === "now");
-  settings.set("sidePanel", next);
   if (next === "queue") renderQueue();
   if (next === "lyrics") void loadLyrics();
-  if (next === "now") renderNowPanel();
-}
-
-// ---- Now Playing panel (desktop) ---------------------------------------------------
-
-/**
- * Spotify's Now Playing view: the cover, the song with its like and download
- * buttons, where it plays from (or the sleep timer), and the next songs.
- */
-function renderNowPanel() {
-  const body = $("#np-body");
-  if ($("#now-panel").hidden) return;
-  const t = player.current;
-  if (!t) return void (body.innerHTML = `<p class="muted pad">Nothing playing.</p>`);
-  const dl = downloads.get(t.id)?.state;
-  const canSave = t.id.startsWith("yt:") || isEpisode(t);
-  const on = liked.has(t.id);
-  const next = player.queue.slice(player.index + 1, player.index + 4);
-  showSleep();
-  body.innerHTML = `
-    <div class="np-cover">${artHtml(t, "lg")}</div>
-    <div class="np-song">
-      <div class="np-text">
-        <div class="np-title" data-len="${titleLength(t.title)}">${linked(t.title, albumTarget(t))}</div>
-        <div class="np-artist">${artistLinks(t)}</div>
-      </div>
-      ${isEpisode(t) ? "" : `<button class="icon-btn like ${on ? "on" : ""}" data-np="like" title="${on ? "Remove from liked songs" : "Like"}">${icon(on ? "heartFilled" : "heart", 22)}</button>`}
-      ${canSave ? `<button class="icon-btn ${dl === "done" ? "on" : ""}" data-np="download" title="${dl === "done" ? "Downloaded · click to remove" : dl ? "Downloading · click to cancel" : "Download"}">${icon(dl === "done" ? "downloadDone" : dl ? "close" : "download", 22)}</button>` : ""}
-    </div>
-    ${
-      next.length
-        ? `<section class="np-card">
-            <header><h3>Next in queue</h3><button class="text-btn" data-np="queue">Open queue</button></header>
-            ${next
-              .map(
-                (n, j) => `<div class="q-item" data-np-next="${player.index + 1 + j}">
-                  <div class="q-art">${artHtml(n)}</div>
-                  <div class="q-text"><div class="q-title">${esc(n.title)}</div><div class="q-artist">${esc(n.artist)}</div></div>
-                </div>`,
-              )
-              .join("")}
-          </section>`
-        : ""
-    }`;
-  body.onclick = (e) => {
-    const el = e.target as HTMLElement;
-    const act = el.closest<HTMLElement>("[data-np]")?.dataset.np;
-    const nextAt = el.closest<HTMLElement>("[data-np-next]")?.dataset.npNext;
-    if (el.closest("[data-go]")) openLink(e, t);
-    else if (act === "like") void toggleLike(t);
-    else if (act === "download") void (downloads.has(t.id) ? removeDownload(t) : downloadTracks([t]));
-    else if (act === "queue") setSidePanel("queue");
-    else if (nextAt) player.jump(Number(nextAt));
-  };
 }
 
 function toggleSidePanel(panel: Exclude<Side, null>) {
@@ -4968,9 +4629,12 @@ function renderQueue() {
     if (!player.isQueued(i) && (i === player.index + 1 || player.isQueued(i - 1))) return `<div class="q-label">${nextUp}</div>`;
     return "";
   };
+  // Songs already played aren't shown; rows keep their place in the queue.
+  const first = Math.max(0, player.index);
   list.innerHTML = player.queue
+    .slice(first)
     .map(
-      (t, i) => `${label(i)}<div class="q-item ${i === player.index ? "current" : ""} ${i < player.index ? "past" : ""}" draggable="true" data-i="${i}">
+      (t, at, _, i = first + at) => `${label(i)}<div class="q-item ${i === player.index ? "current" : ""}" data-i="${i}">
         <div class="q-art">${artHtml(t)}</div>
         <div class="q-text"><div class="q-title">${esc(t.title)}</div><div class="q-artist">${player.isSuggested(i) ? `<span class="q-spark" title="Smart shuffle suggestion">${icon("sparkle", 13)}</span>` : ""}${esc(t.artist)}</div></div>
         ${i === player.index ? `<span class="np-bars" title="Playing"><i></i><i></i><i></i></span>` : `<button class="icon-btn tiny" data-remove title="Remove">${icon("close", 16)}</button>`}
@@ -4987,25 +4651,9 @@ function renderQueue() {
 
 let queueScrolledTo = -1;
 
-/** Where a dragged queue item lands: before or after the hovered item. */
-function dropTarget(e: DragEvent): { item: HTMLElement; after: boolean } | null {
-  const item = (e.target as HTMLElement).closest<HTMLElement>(".q-item");
-  if (!item) return null;
-  const r = item.getBoundingClientRect();
-  return { item, after: e.clientY > r.top + r.height / 2 };
-}
-
-/** The queue position a song dragged from `from` goes to when dropped on `t`. */
-function dropIndex(from: number, t: { item: HTMLElement; after: boolean }): number {
-  const to = Number(t.item.dataset.i) + (t.after ? 1 : 0);
-  // Removing the item first shifts everything after it up by one.
-  return from < to ? to - 1 : to;
-}
-
 /**
- * Phones: a song (`item`, in `list`) is dragged by its handle, since touch
- * screens don't do the desktop's drag and drop; the queue and playlists use
- * this. `scroller` scrolls near its edges. `drop` gets the song's old and new
+ * A song (`item`, in `list`) is dragged by its handle, since touch screens
+ * don't do drag and drop; the queue and playlists use this. `scroller` scrolls near its edges. `drop` gets the song's old and new
  * position; `cancel` runs when it ends where it started. With `floating`, the
  * tabs and the player bar lie over the scroller's bottom, so scrolling starts
  * above them.
@@ -5032,14 +4680,20 @@ function bindHandles(
     startY: number;
     startScroll: number;
     y: number;
+    /** The finger moved since the songs were last placed. */
+    moved: boolean;
     frame: number;
-    /** The other songs and their middles, in list coordinates, before any moved. */
-    others: { el: HTMLElement; i: number; mid: number }[];
+    /** The lifted song's height: how far the others move to make room. */
+    height: number;
+    /** The other songs, their middles in list coordinates before any moved,
+     *  and how far each is moved now. */
+    others: { el: HTMLElement; i: number; mid: number; shift: number }[];
   } | null = null;
   /** Keeps the lifted song under the finger; the others make room where it would land. */
   const follow = () => {
     if (!drag) return;
     const d = drag;
+    d.moved = false;
     d.item.style.translate = `0 ${d.y - d.startY + scroller.scrollTop - d.startScroll}px`;
     const y = d.y - scroller.getBoundingClientRect().top + scroller.scrollTop;
     d.to = d.from;
@@ -5047,9 +4701,11 @@ function bindHandles(
       if (o.i < d.from && y < o.mid) d.to = Math.min(d.to, o.i);
       if (o.i > d.from && y > o.mid) d.to = Math.max(d.to, o.i);
     }
-    const h = d.item.offsetHeight;
+    const h = d.height;
     for (const o of d.others) {
       const shift = d.from < o.i && o.i <= d.to ? -h : d.to <= o.i && o.i < d.from ? h : 0;
+      if (shift === o.shift) continue;
+      o.shift = shift;
       o.el.style.translate = shift ? `0 ${shift}px` : "";
     }
   };
@@ -5075,10 +4731,8 @@ function bindHandles(
       }
     }
     const edge = drag.y < r.top + 60 ? -1 : drag.y > bottom - 60 ? 1 : 0;
-    if (edge) {
-      scroller.scrollTop += edge * 10;
-      follow();
-    }
+    if (edge) scroller.scrollTop += edge * 10;
+    if (edge || drag.moved) follow();
     drag.frame = requestAnimationFrame(autoScroll);
   };
   // Listeners, not on… properties: song lists use those for swipes.
@@ -5097,10 +4751,10 @@ function bindHandles(
         .filter((el) => el !== item)
         .map((el) => {
           const r = el.getBoundingClientRect();
-          return { el, i: Number(el.dataset.i), mid: r.top - top + r.height / 2 };
+          return { el, i: Number(el.dataset.i), mid: r.top - top + r.height / 2, shift: 0 };
         });
       const from = Number(item.dataset.i);
-      const at = { startY: e.clientY, y: e.clientY, startScroll: scroller.scrollTop };
+      const at = { startY: e.clientY, y: e.clientY, startScroll: scroller.scrollTop, moved: false, height: item.offsetHeight };
       drag = { from, to: from, item, id: e.pointerId, ...at, others, frame: requestAnimationFrame(autoScroll) };
       navigator.vibrate?.(12);
     },
@@ -5110,13 +4764,16 @@ function bindHandles(
     "pointermove",
     (e) => {
       if (!drag || e.pointerId !== drag.id) return;
+      // Placed on the next frame (`autoScroll`): moves come faster than frames.
       drag.y = e.clientY;
-      follow();
+      drag.moved = true;
     },
     opts,
   );
   const end = (e: PointerEvent) => {
     if (!drag || e.pointerId !== drag.id) return;
+    // The last move may not have been placed yet.
+    if (drag.moved) follow();
     const { from, to, item, others, frame } = drag;
     cancelAnimationFrame(frame);
     drag = null;
@@ -5144,34 +4801,7 @@ function bindQueue() {
     if ((e.target as HTMLElement).closest("[data-remove]")) player.removeAt(i);
     else player.jump(i);
   };
-  let dragFrom = -1;
-  list.addEventListener("dragstart", (e) => {
-    const item = (e.target as HTMLElement).closest<HTMLElement>(".q-item");
-    dragFrom = item ? Number(item.dataset.i) : -1;
-    e.dataTransfer?.setData("text/plain", "");
-  });
-  const clearMarks = () =>
-    list.querySelectorAll(".drop-before, .drop-after").forEach((n) => n.classList.remove("drop-before", "drop-after"));
-  list.addEventListener("dragover", (e) => {
-    if (dragFrom < 0) return;
-    e.preventDefault();
-    clearMarks();
-    const t = dropTarget(e);
-    t?.item.classList.add(t.after ? "drop-after" : "drop-before");
-  });
-  list.addEventListener("drop", (e) => {
-    e.preventDefault();
-    clearMarks();
-    const t = dropTarget(e);
-    if (t && dragFrom >= 0) player.move(dragFrom, dropIndex(dragFrom, t));
-    dragFrom = -1;
-  });
-  list.addEventListener("dragend", () => {
-    clearMarks();
-    dragFrom = -1;
-  });
-  if (phone) bindHandles(list, list, ".q-item", (from, to) => player.move(from, to), renderQueue);
-  $("#queue-clear").onclick = () => player.clearUpcoming();
+  bindHandles(list, list, ".q-item", (from, to) => player.move(from, to), renderQueue);
 }
 
 // ---- lyrics panel ----------------------------------------------------------------
@@ -5350,7 +4980,7 @@ const npArtists = new Map<string, Promise<Artist | null>>();
 const npInfo = { trackId: "", lines: null as LyricLine[] | null, active: -2 };
 
 function npOpen(): boolean {
-  return phone && $(".player").classList.contains("expanded");
+  return $(".player").classList.contains("expanded");
 }
 
 /** Fills the cards under the full-screen player for the playing song, once
@@ -5493,7 +5123,7 @@ function bindNpInfo() {
 const picked = new Set<number>();
 const MAX_PICKED = 5;
 
-/** Holding a line (right-clicking it on the desktop) starts picking; taps
+/** Holding a line starts picking; taps
  *  then add or drop lines (up to five). */
 function bindLyricsCards() {
   const body = $("#lyrics-body");
@@ -5506,8 +5136,7 @@ function bindLyricsCards() {
     lines().forEach((p, i) => p.classList.toggle("picked", picked.has(i)));
     body.classList.toggle("picking", picked.size > 0);
     $("#lyrics-pick").hidden = !picked.size;
-    // The desktop saves the card as a picture rather than sharing it.
-    $("#lyrics-pick-share").textContent = !phone ? "Save as picture" : picked.size > 1 ? `Share ${picked.size} lines` : "Share";
+    $("#lyrics-pick-share").textContent = picked.size > 1 ? `Share ${picked.size} lines` : "Share";
     // Keep the lines still while picking.
     lyricsView.holdUntil = picked.size ? Infinity : 0;
   };
@@ -5552,8 +5181,7 @@ function bindLyricsCards() {
   player.addEventListener("track", cancel);
 }
 
-/** Draws a card with the lines, the cover and the song, and shares it as a
- *  picture (the desktop saves it where the user picks). */
+/** Draws a card with the lines, the cover and the song, and shares it as a picture. */
 async function shareLyrics(track: Track, lines: string[]) {
   try {
     const W = 1080;
@@ -5607,25 +5235,15 @@ async function shareLyrics(track: Track, lines: string[]) {
     ctx.fillText("cadence", pad + 76, H - 121);
     const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, "image/jpeg", 0.92));
     if (!blob) throw new Error("Couldn't make the picture");
-    await sharePicture(new Uint8Array(await blob.arrayBuffer()), `${track.title} lyrics`);
+    await sharePicture(new Uint8Array(await blob.arrayBuffer()));
   } catch (e) {
     toast(String(e), "error");
   }
 }
 
-/** Shares a JPEG the page drew through Android's share sheet; the desktop
- *  saves it where the user picks, named `name`. */
-async function sharePicture(jpeg: Uint8Array, name: string) {
-  if (phone) return await api.shareImage(jpeg);
-  const file = name.replace(/[\\/:*?"<>|]/g, "").trim() || "Cadence";
-  const path = await save({
-    title: "Save the picture",
-    defaultPath: await join(await pictureDir().catch(() => documentDir()), `${file}.jpg`),
-    filters: [{ name: "JPEG picture", extensions: ["jpg"] }],
-  });
-  if (!path) return;
-  await api.imageSave(path, jpeg);
-  toast("Picture saved");
+/** Shares a JPEG the page drew through Android's share sheet. */
+async function sharePicture(jpeg: Uint8Array) {
+  await api.shareImage(jpeg);
 }
 
 /** Cadence's mark drawn `size` px wide; its gaps are cut out, so it sits on any background. */
@@ -5688,54 +5306,6 @@ function wrap(ctx: CanvasRenderingContext2D, text: string, width: number): strin
   }
   if (line) out.push(fit(ctx, line, width));
   return out;
-}
-
-// ---- mini player -----------------------------------------------------------------
-
-/** Set once the mini player has loaded, until it closes again. */
-let miniOpen = false;
-
-function sendMiniState() {
-  if (!miniOpen) return;
-  const a = player.audio;
-  const root = document.documentElement.style;
-  const state: MiniState = {
-    track: player.current,
-    playing: player.playing,
-    loading: player.loading,
-    time: a.currentTime,
-    duration: isFinite(a.duration) ? a.duration : (player.current?.duration ?? 0),
-    liked: !!player.current && liked.has(player.current.id),
-    art: root.getPropertyValue("--art") || null,
-  };
-  void emitTo("mini", "mini-state", state);
-}
-
-async function openMini() {
-  setEqOpen(false);
-  $("#menu").hidden = true;
-  try {
-    await api.miniPlayer(true);
-  } catch (e) {
-    toast(`Could not open the mini player: ${e}`, "error");
-  }
-}
-
-async function bindMini() {
-  $("#btn-mini").onclick = () => void openMini();
-  await listen<MiniCommand>("mini-command", (e) => {
-    const c = e.payload;
-    if (c.action === "ready") miniOpen = true;
-    else if (c.action === "toggle") player.toggle();
-    else if (c.action === "next") player.next();
-    else if (c.action === "prev") player.prev();
-    else if (c.action === "seek") player.seek(c.time);
-    else if (c.action === "like" && player.current) void toggleLike(player.current);
-    sendMiniState();
-  });
-  await listen("mini-closed", () => {
-    miniOpen = false;
-  });
 }
 
 // ---- equalizer ---------------------------------------------------------------
@@ -5802,9 +5372,9 @@ let shownTrack = "";
 
 function updateNowPlaying() {
   const t = player.current;
-  // Phones: a new song's name fades up into place, and its cover fades in as
-  // it loads (phone.css). A swipe already slides the new song in.
-  if (phone && t && shownTrack && t.id !== shownTrack && !justSwiped() && !calm()) {
+  // A new song's name fades up into place, and its cover fades in as it loads
+  // (phone.css). A swipe already slides the new song in.
+  if (t && shownTrack && t.id !== shownTrack && !justSwiped() && !calm()) {
     $(".now-text").animate([{ opacity: 0, transform: "translateY(6px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: EASE });
   }
   shownTrack = t?.id ?? "";
@@ -5843,7 +5413,6 @@ function updateNowExtras() {
   btn.classList.toggle("on", dl === "done");
   btn.title = dl === "done" ? "Downloaded · tap to remove" : dl ? "Downloading · tap to cancel" : "Download";
   setIcon(btn, dl === "done" ? "downloadDone" : dl ? "close" : "download", 22);
-  renderNowPanel();
 }
 
 function updateNowLike() {
@@ -5852,19 +5421,13 @@ function updateNowLike() {
   const btn = $("#now-like");
   btn.classList.toggle("on", on);
   setIcon(btn, on ? "heartFilled" : "heart", 20);
-  const panelLike = document.querySelector<HTMLElement>('#np-body [data-np="like"]');
-  if (panelLike) {
-    panelLike.classList.toggle("on", on);
-    setIcon(panelLike, on ? "heartFilled" : "heart", 22);
-  }
-  sendMiniState();
 }
 
 function updateState() {
   for (const play of [$("#btn-play"), $("#q-play")]) {
     const label = player.playing ? "Pause" : "Play";
-    // Phones: play and pause turn into each other with a little give.
-    if (phone && play.title && play.title !== label) pulse(play, "swap");
+    // Play and pause turn into each other with a little give.
+    if (play.title && play.title !== label) pulse(play, "swap");
     setIcon(play, player.playing ? "pause" : "play", 28);
     play.classList.toggle("loading", player.loading && player.playing);
     play.title = label;
@@ -5891,11 +5454,6 @@ function updateState() {
   setIcon(repeat, player.repeat === "one" ? "repeatOne" : "repeat", 20);
   repeat.classList.toggle("on", player.repeat !== "off");
   repeat.title = { off: "Repeat off", all: "Repeat all", one: "Repeat one" }[player.repeat];
-  const muted = player.audio.muted || player.audio.volume === 0;
-  setIcon($("#btn-mute"), muted ? "mute" : "volume", 20);
-  const vol = $<HTMLInputElement>("#volume");
-  vol.value = String(Math.round((player.audio.muted ? 0 : player.audio.volume) * 100));
-  vol.style.setProperty("--p", `${vol.value}%`);
 }
 
 function updateTime() {
@@ -5907,10 +5465,8 @@ function updateTime() {
     seek.value = String(p);
     seek.style.setProperty("--p", `${p / 10}%`);
     $("#time-cur").textContent = formatTime(a.currentTime);
-    if (phone) {
-      $("#q-progress").style.width = `${p / 10}%`;
-      $("#q-time").textContent = `${formatTime(a.currentTime)} / ${formatTime(dur || null)}`;
-    }
+    $("#q-progress").style.width = `${p / 10}%`;
+    $("#q-time").textContent = `${formatTime(a.currentTime)} / ${formatTime(dur || null)}`;
   }
   $("#time-dur").textContent = formatTime(dur || null);
 }
@@ -5926,7 +5482,6 @@ async function updateAccent(track: Track | null) {
   const reset = () => {
     if (token !== accentToken) return;
     root.style.removeProperty("--art");
-    sendMiniState();
   };
   if (!url) return reset();
   const color = await artColor(url);
@@ -5935,7 +5490,6 @@ async function updateAccent(track: Track | null) {
   const [r, g, b] = color;
   // The app keeps its red; the cover only tints the glow behind the player.
   root.style.setProperty("--art", `rgb(${r}, ${g}, ${b})`);
-  sendMiniState();
 }
 
 /** The most colorful tone of a cover, lifted to read on a dark background;
@@ -5991,10 +5545,7 @@ function bindPlayerBar() {
     cycleShuffle();
   };
   $("#btn-repeat").onclick = () => player.cycleRepeat();
-  $("#btn-mute").onclick = () => player.toggleMute();
   $("#btn-queue").onclick = () => toggleSidePanel("queue");
-  $("#btn-now").onclick = () => toggleSidePanel("now");
-  $("#np-panel-more").onclick = (e) => player.current && openMenu(e, player.current, [sleepItem()]);
   $("#btn-lyrics").onclick = () => toggleSidePanel("lyrics");
   $("#btn-eq").onclick = () => setEqOpen(Boolean($("#eq-panel").hidden));
   $("#now-like").onclick = () => player.current && void toggleLike(player.current);
@@ -6012,45 +5563,33 @@ function bindPlayerBar() {
     seeking = false;
   });
 
-  const vol = $<HTMLInputElement>("#volume");
-  vol.addEventListener("input", () => player.setVolume(Number(vol.value) / 100));
-  vol.addEventListener("wheel", (e) => {
-    e.preventDefault();
-    player.setVolume(player.audio.volume + (e.deltaY < 0 ? 0.05 : -0.05));
-  });
-
   player.addEventListener("track", () => {
     updateNowPlaying();
     // Otherwise the last song's time shows until the new one reports in.
     updateTime();
     void loadLyrics();
     renderNpInfo();
-    sendMiniState();
   });
   player.addEventListener("state", () => {
     updateState();
     if (player.playing) startLyricsLoop();
-    sendMiniState();
   });
   player.addEventListener("time", () => {
     updateTime();
-    sendMiniState();
     // Covers seeking while paused; during playback the frame loop does this.
     syncLyrics();
     syncNpLyrics();
   });
   player.addEventListener("queue", () => {
     renderQueue();
-    renderNowPanel();
     markPlaying();
   });
   player.addEventListener("error", (e) => toast((e as CustomEvent<string>).detail, "error"));
 }
 
-function bindKeys() {
-  // A clicked button keeps focus, and Space would then press it again on top
-  // of the play/pause shortcut. Drop focus after mouse clicks; keyboard users
-  // who tab to a button still get its normal Space/Enter behavior.
+function bindFocus() {
+  // A tapped button keeps focus, and would keep its focus ring. Drop focus
+  // after taps.
   document.addEventListener("pointerup", (e) => {
     const btn = (e.target as HTMLElement).closest("button");
     if (btn) requestAnimationFrame(() => btn.blur());
@@ -6062,56 +5601,6 @@ function bindKeys() {
       if (!(e.target as HTMLElement).closest("input, textarea")) e.preventDefault();
     });
   }
-
-  document.addEventListener("keydown", (e) => {
-    const target = e.target as HTMLElement;
-    const typing = target.matches("input[type=search], input[type=text], textarea");
-    const ctrl = e.ctrlKey || e.metaKey;
-    if (e.key === "Escape") {
-      $("#menu").hidden = true;
-      setEqOpen(false);
-    }
-    if (!$("#dialog").hidden) return;
-    if (e.altKey && e.key === "ArrowLeft") {
-      e.preventDefault();
-      return goBack();
-    }
-    if (ctrl && e.key.toLowerCase() === "f") {
-      e.preventDefault();
-      if (view === "music") $<HTMLInputElement>("#lib-q")?.focus();
-      else if (document.getElementById("find")) $<HTMLInputElement>("#find").focus();
-      else if (view === "search") $<HTMLInputElement>("#q")?.focus();
-      else setView("search");
-      return;
-    }
-    // Browser shortcuts that make no sense in an app (reload loses playback).
-    if (import.meta.env.PROD && (e.key === "F5" || (ctrl && ["r", "p"].includes(e.key.toLowerCase())))) {
-      e.preventDefault();
-      return;
-    }
-    if (typing) return;
-    // Sliders handle their own arrow keys; a focused button handles Space.
-    const slider = target.matches("input[type=range]");
-    const button = target.closest("button") !== null;
-    if (e.key === " ") {
-      if (button) return;
-      e.preventDefault();
-      player.toggle();
-    } else if (slider && e.key.startsWith("Arrow")) {
-      return;
-    } else if (e.key.toLowerCase() === "l" && !ctrl && !e.altKey) toggleSidePanel("lyrics");
-    else if (e.key === "ArrowRight" && ctrl) player.next();
-    else if (e.key === "ArrowLeft" && (e.ctrlKey || e.metaKey)) player.prev();
-    else if (e.key === "ArrowRight") player.seek(player.audio.currentTime + 5);
-    else if (e.key === "ArrowLeft") player.seek(player.audio.currentTime - 5);
-    else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      player.setVolume(player.audio.volume + 0.05);
-    } else if (e.key === "ArrowDown") {
-      e.preventDefault();
-      player.setVolume(player.audio.volume - 0.05);
-    }
-  });
 }
 
 // ---- boot --------------------------------------------------------------------------
@@ -6120,29 +5609,16 @@ async function boot() {
   bindPlayerBar();
   bindQueue();
   bindLyrics();
-  bindKeys();
+  bindFocus();
   bindCommon();
   bindPhone();
   trackListening(player);
   trackPodcasts(player, refreshEpisodeRows);
   // Episode rows show a pause button on the one playing.
   player.addEventListener("state", updateEpisodeButtons);
-  await bindMini();
-  document.querySelectorAll<HTMLElement>(".nav-item[data-view]").forEach((b) => {
+  document.querySelectorAll<HTMLElement>(".tab").forEach((b) => {
     b.onclick = () => setView(b.dataset.view as Exclude<View, "page">);
   });
-  // The desktop's Your Library: each opens with Back to where it was opened from.
-  $("#playlists").addEventListener("click", (e) => {
-    const el = (e.target as HTMLElement).closest<HTMLElement>(".nav-item");
-    if (el?.dataset.pl) openPlaylist(Number(el.dataset.pl));
-    else if (el?.dataset.go) openTarget(el.dataset.go);
-    else if (el?.dataset.view) {
-      history.push({ view, page, scroll: $("#view").scrollTop });
-      show(el.dataset.view as View, null);
-    }
-  });
-  $("#app-menu").onclick = openSettings;
-  $("#playlist-new").onclick = playlistNewMenu;
   // Links outside track lists: page headers, album and artist cards, the player bar.
   for (const area of [$("#view"), $(".now-text")]) {
     area.addEventListener("click", (e) => {
@@ -6150,13 +5626,6 @@ async function boot() {
       if (!el.closest(".track")) openLink(e, area === $("#view") ? null : player.current);
     });
   }
-  // The mouse's back button.
-  document.addEventListener("mouseup", (e) => {
-    if (e.button === 3) {
-      e.preventDefault();
-      goBack();
-    }
-  });
   $("#view").addEventListener("scroll", () => loadMoreRows?.(), { passive: true });
   // A cover that still fails to load shows the music-note placeholder instead
   // of the browser's broken-image icon.
@@ -6174,21 +5643,9 @@ async function boot() {
   updateNowPlaying();
   updateState();
   updateTime();
-  // Phones: the song left in the player bar is the likeliest first play, and
-  // a lookup takes seconds there. It also gets YouTube's player prepared.
-  if (phone && player.current) player.warm(player.current);
-  // On a phone the panels are full-screen sheets; never open one on launch.
-  setSidePanel(phone ? null : settings.get<Side>("sidePanel", settings.get("queueOpen", false) ? "queue" : null));
-
-  await listen<{ folder: string; done: number; total: number; finished: boolean }>("library-scan", (e) => {
-    const p = e.payload;
-    scanStatus = p.finished ? "" : `Scanning ${p.folder} · ${p.done} of ${p.total} files`;
-    const el = document.getElementById("scan-status");
-    if (el) el.textContent = scanStatus;
-    if (p.finished && view === "music") void loadLibraryTracks($<HTMLInputElement>("#lib-q")?.value ?? "");
-    else if (p.finished) void refreshMusicCount();
-  });
-  await listen<string>("library-scan-error", (e) => toast(`Library scan failed: ${e.payload}`, "error"));
+  // The song left in the player bar is the likeliest first play, and a lookup
+  // takes seconds. It also gets YouTube's player prepared.
+  if (player.current) player.warm(player.current);
   await listen<{ downloaded: number; total: number | null }>("ytdlp-progress", (e) => {
     installing = e.payload;
     renderEngineBanner();
@@ -6229,7 +5686,7 @@ async function boot() {
   }
   setView(view as Exclude<View, "page">);
   updateNowLike();
-  if (phone) void openSharedLink();
+  void openSharedLink();
 
   engine = await api.ytdlpStatus();
   renderEngineStatus();
@@ -6240,19 +5697,17 @@ async function boot() {
   // After the app has settled; a backup takes a moment.
   setTimeout(() => void autoBackup(), 8000);
   void checkAppUpdate(true);
-  if (phone) {
-    (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", () => void autoDownload());
-    onAway((away) => !away && void autoDownload());
-    onAway((away) => !away && void autoBackup());
-    // Back on a new day with Home showing: today's mixes.
-    onAway((away) => !away && view === "home" && madeForYouDue() && void renderMixes());
-    // Back from allowing installs from Cadence: carry on with the update.
-    onAway((away) => {
-      if (away || !installPending) return;
-      installPending = false;
-      void installAppUpdate(() => {}).catch((e) => toast(String(e), "error"));
-    });
-  }
+  (navigator as Navigator & { connection?: EventTarget }).connection?.addEventListener("change", () => void autoDownload());
+  onAway((away) => !away && void autoDownload());
+  onAway((away) => !away && void autoBackup());
+  // Back on a new day with Home showing: today's mixes.
+  onAway((away) => !away && view === "home" && madeForYouDue() && void renderMixes());
+  // Back from allowing installs from Cadence: carry on with the update.
+  onAway((away) => {
+    if (away || !installPending) return;
+    installPending = false;
+    void installAppUpdate(() => {}).catch((e) => toast(String(e), "error"));
+  });
 }
 
 void boot();

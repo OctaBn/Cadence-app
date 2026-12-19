@@ -101,29 +101,6 @@ h2 {
   height: 100vh;
 }
 
-.sidebar {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 18px 12px 14px;
-  background: var(--surface);
-  border-right: 1px solid var(--border);
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 4px 10px 20px;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: -0.02em;
-}
-
-.brand .mark {
-  flex: none;
-}
-
 .nav-item {
   display: flex;
   align-items: center;
@@ -150,34 +127,6 @@ h2 {
   color: var(--accent);
 }
 
-.playlists-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin: 18px 0 4px;
-  padding: 0 6px 0 12px;
-  color: var(--text-3);
-  font-size: 12px;
-  font-weight: 650;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-}
-
-.playlists {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  margin: 0 -4px;
-  padding: 0 4px;
-}
-
-.nav-item.pl {
-  width: 100%;
-  gap: 10px;
-  padding: 6px 12px;
-  font-weight: 500;
-}
-
 .pl-art {
   display: grid;
   place-items: center;
@@ -199,40 +148,6 @@ h2 {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.pl-empty {
-  margin: 4px 12px;
-  color: var(--text-3);
-  font-size: 12px;
-  line-height: 1.45;
-}
-
-.engine {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 12px;
-  font-size: 12px;
-  color: var(--text-3);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  flex: none;
-}
-
-.dot.ok {
-  background: var(--ok);
-}
-
-.dot.warn {
-  background: var(--warn);
 }
 
 .main {
@@ -942,12 +857,6 @@ h2 {
   transition: width 0.2s;
 }
 
-.folders {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
 .chip {
   display: inline-flex;
   align-items: center;
@@ -979,13 +888,6 @@ h2 {
 .chip button:hover {
   background: var(--surface-3);
   color: var(--text);
-}
-
-.scan-status {
-  min-height: 18px;
-  margin: 10px 0 4px;
-  color: var(--text-3);
-  font-size: 12px;
 }
 
 /* ---- queue panel ----------------------------------------------------------- */
@@ -1063,23 +965,6 @@ h2 {
 /* Phones move songs by this handle (phone.css shows it). */
 .q-handle {
   display: none;
-}
-
-.q-item.drop-before {
-  border-top-color: var(--accent);
-}
-
-.q-item.drop-after {
-  border-bottom-color: var(--accent);
-}
-
-/* Song rows have no border; a line drawn inside shows where a drop lands. */
-.track.drop-before {
-  box-shadow: inset 0 2px 0 var(--accent);
-}
-
-.track.drop-after {
-  box-shadow: inset 0 -2px 0 var(--accent);
 }
 
 .q-art {
@@ -1356,11 +1241,6 @@ h2 {
   opacity: 1;
 }
 
-.volume {
-  flex: none;
-  width: 110px;
-}
-
 /* ---- equalizer ------------------------------------------------------------- */
 
 .eq-panel {
@@ -1562,26 +1442,10 @@ h2 {
   .app {
     grid-template-columns: 64px minmax(0, 1fr) auto;
   }
-  .brand {
-    font-size: 0;
-    padding: 4px 9px 20px;
-  }
   .nav-item {
     font-size: 0;
     justify-content: center;
     padding: 10px;
-  }
-  .engine {
-    display: none;
-  }
-  /* Only the + button and the covers fit in the narrow sidebar. */
-  .playlists-head {
-    justify-content: center;
-    padding: 0;
-  }
-  .playlists-head span,
-  .pl-empty {
-    display: none;
   }
   .track {
     grid-template-columns: 44px minmax(0, 1fr) 34px 52px 34px;
@@ -1604,9 +1468,6 @@ h2 {
     z-index: 15;
     width: min(320px, 85vw);
     box-shadow: var(--shadow);
-  }
-  .volume {
-    width: 70px;
   }
 }
 
@@ -1637,29 +1498,8 @@ h2 {
   }
 }
 
-.sidebar-foot {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-}
-
-.sidebar-foot .engine {
-  flex: 1;
-  min-width: 0;
-}
-
-.sidebar-foot .icon-btn {
-  color: var(--text-3);
-}
-
 .dialog code {
   font-size: 12px;
   word-break: break-all;
   user-select: all;
-}
-
-@media (max-width: 960px) {
-  .sidebar-foot {
-    justify-content: center;
-  }
 }

@@ -1,8 +1,8 @@
-/* Phone layout (Android): the "Afterhours" design. Near-black rooms lit by
-   the cover art, with red only where your thumb goes: primary actions, active
-   states and progress. Every rule hangs off `html.phone`, which main.ts sets
-   on Android only, so the desktop layout never changes. The page sits between
-   the system bars: MainActivity pads the web view by their size. */
+/* The layout: the "Afterhours" design. Near-black rooms lit by the cover art,
+   with red only where your thumb goes: primary actions, active states and
+   progress. Every rule hangs off `html.phone`, which main.ts sets, so it wins
+   over styles.css. The page sits between the system bars: MainActivity pads
+   the web view by their size. */
 
 @font-face {
   font-family: "Bricolage Grotesque";
@@ -86,7 +86,7 @@
 
 /* ---- tokens ------------------------------------------------------------------ */
 
-:is(.phone, .desktop) {
+.phone {
   --bg: oklch(0.13 0.014 265);
   --sunken: oklch(0.11 0.012 265);
   --surface: oklch(0.18 0.016 268);
@@ -109,7 +109,7 @@
   --danger: var(--alert);
   --scrim: oklch(0.05 0.01 265 / 0.64);
   --shadow: 0 12px 30px oklch(0.06 0.02 280 / 0.6);
-  /* The desktop's accent is the cover's color; here it is always red. */
+  /* The accent is always red. */
   --accent: var(--red);
   --on-accent: var(--bg);
   --accent-soft: var(--surface-3);
@@ -140,7 +140,7 @@
   -webkit-tap-highlight-color: transparent;
 }
 
-/* Phones scroll by touch; the desktop scrollbar would only take up room. */
+/* Pages scroll by touch; a scrollbar would only take up room. */
 .phone ::-webkit-scrollbar {
   width: 0;
   height: 0;
@@ -214,24 +214,23 @@
 
 /* ---- type ------------------------------------------------------------------- */
 
-:is(.phone, .desktop) .view-head h1,
-:is(.phone, .desktop) .hero h1,
-:is(.phone, .desktop) .queue-head h2,
-:is(.phone, .desktop) .playlists-head span,
-:is(.phone, .desktop) .empty h2,
-:is(.phone, .desktop) .no-results h2,
-:is(.phone, .desktop) .player.expanded .now-title {
+.phone .view-head h1,
+.phone .hero h1,
+.phone .queue-head h2,
+.phone .empty h2,
+.phone .no-results h2,
+.phone .player.expanded .now-title {
   font-family: var(--display);
   font-weight: 800;
   font-stretch: 75%;
   letter-spacing: -0.02em;
 }
 
-:is(.phone, .desktop) .mono-label,
-:is(.phone, .desktop) .section-label,
-:is(.phone, .desktop) .dl-pending h2,
-:is(.phone, .desktop) .q-label,
-:is(.phone, .desktop) .head-count {
+.phone .mono-label,
+.phone .section-label,
+.phone .dl-pending h2,
+.phone .q-label,
+.phone .head-count {
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 500;
@@ -241,7 +240,7 @@
 }
 
 /* Artist names on a light chip, in mono capitals. */
-:is(.phone, .desktop) .chip-label {
+.phone .chip-label {
   display: inline-block;
   max-width: 100%;
   padding: 4px 7px 3px;
@@ -293,7 +292,7 @@
 }
 
 /* Album, artist and playlist headers glow with their cover's color. */
-:is(.phone, .desktop) .main:is([data-view="playlist"], [data-view="album"], [data-view="artist"], [data-view="localAlbum"], [data-view="localArtist"], [data-view="mood"], [data-view="shared"], [data-view="ytlist"], [data-view="mix"]) {
+.phone .main:is([data-view="playlist"], [data-view="album"], [data-view="artist"], [data-view="localAlbum"], [data-view="localArtist"], [data-view="mood"], [data-view="shared"], [data-view="ytlist"], [data-view="mix"]) {
   --glow: radial-gradient(110% 520px at 25% 0, color-mix(in oklab, var(--page-art, var(--art)) 34%, var(--bg)), var(--bg) 75%);
   background: var(--glow) local no-repeat, var(--bg);
 }
@@ -353,17 +352,9 @@
   margin: 24px 0 2px;
 }
 
-/* Local folders come to phones in a later version. */
-.phone #add-folder,
-.phone #rescan,
-.phone .folders,
-.phone .scan-status {
-  display: none;
-}
-
 /* ---- buttons ---------------------------------------------------------------- */
 
-:is(.phone, .desktop) .btn {
+.phone .btn {
   height: 52px;
   padding: 0 20px;
   gap: 10px;
@@ -377,12 +368,12 @@
   text-transform: uppercase;
 }
 
-:is(.phone, .desktop) .btn .icon {
+.phone .btn .icon {
   width: 18px;
   height: 18px;
 }
 
-:is(.phone, .desktop) .btn.primary {
+.phone .btn.primary {
   padding-right: 26px;
   border-color: transparent;
   background: var(--red);
@@ -394,18 +385,18 @@
   background: var(--red-pressed);
 }
 
-:is(.phone, .desktop) .btn.danger {
+.phone .btn.danger {
   border-color: transparent;
   background: var(--alert);
   color: var(--bg);
 }
 
-:is(.phone, .desktop) .btn:disabled {
+.phone .btn:disabled {
   opacity: 0.5;
 }
 
 /* Liked songs' Download all sits at the end as an icon. */
-:is(.phone, .desktop) .head-actions .dl-all {
+.phone .head-actions .dl-all {
   order: 3;
   width: 48px;
   height: 48px;
@@ -415,13 +406,13 @@
   justify-content: center;
 }
 
-:is(.phone, .desktop) .dl-all span,
-:is(.phone, .desktop) .add-all span {
+.phone .dl-all span,
+.phone .add-all span {
   display: none;
 }
 
 /* Liked songs: "Add all to a playlist" is an icon beside Download all. */
-:is(.phone, .desktop) .head-actions .add-all {
+.phone .head-actions .add-all {
   order: 3;
   width: 44px;
   height: 48px;
@@ -431,7 +422,7 @@
   justify-content: center;
 }
 
-:is(.phone, .desktop) .head-actions:has(.add-all) .dl-all {
+.phone .head-actions:has(.add-all) .dl-all {
   order: 4;
   width: 44px;
   margin-left: -8px;
@@ -448,12 +439,12 @@
   }
 }
 
-:is(.phone, .desktop) .add-all .icon {
+.phone .add-all .icon {
   width: 24px;
   height: 24px;
 }
 
-:is(.phone, .desktop) .dl-all .icon {
+.phone .dl-all .icon {
   width: 24px;
   height: 24px;
 }
@@ -470,12 +461,12 @@
   height: 44px;
 }
 
-:is(.phone, .desktop) .icon-btn.toggle.on {
+.phone .icon-btn.toggle.on {
   color: var(--red);
   background: none;
 }
 
-:is(.phone, .desktop) .text-btn {
+.phone .text-btn {
   height: 44px;
   padding: 0 8px;
   font-family: var(--mono);
@@ -683,7 +674,7 @@
 
 /* ---- search ------------------------------------------------------------------- */
 
-:is(.phone, .desktop) .brand-row {
+.phone .brand-row {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -694,11 +685,11 @@
   letter-spacing: -0.01em;
 }
 
-:is(.phone, .desktop) .view-head .brand-row + h1 {
+.phone .view-head .brand-row + h1 {
   margin-top: 6px;
 }
 
-:is(.phone, .desktop) .search-box {
+.phone .search-box {
   flex: none;
   align-self: stretch;
   width: 100%;
@@ -713,28 +704,28 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .search-box:focus-within {
+.phone .search-box:focus-within {
   border-color: var(--line);
   background: var(--surface);
   box-shadow: 0 0 0 2px var(--red);
 }
 
-:is(.phone, .desktop) .search-box input {
+.phone .search-box input {
   height: 100%;
   font-size: 17px;
   font-weight: 500;
   color: var(--text);
 }
 
-:is(.phone, .desktop) .search-box input::placeholder {
+.phone .search-box input::placeholder {
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .search-box input::-webkit-search-cancel-button {
+.phone .search-box input::-webkit-search-cancel-button {
   display: none;
 }
 
-:is(.phone, .desktop) .search-clear {
+.phone .search-clear {
   display: grid;
   place-items: center;
   flex: none;
@@ -744,7 +735,7 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .search-box.compact {
+.phone .search-box.compact {
   height: 48px;
   margin: 18px 0 8px;
   padding: 0 18px;
@@ -752,24 +743,24 @@
   border-radius: 24px;
 }
 
-:is(.phone, .desktop) .search-box.compact input {
+.phone .search-box.compact input {
   font-size: 16px;
 }
 
-:is(.phone, .desktop) .recs-head {
+.phone .recs-head {
   align-items: flex-start;
   margin: 26px 0 12px;
   padding: 0;
 }
 
-:is(.phone, .desktop) .recs-head h2 {
+.phone .recs-head h2 {
   font-size: 22px;
   font-weight: 700;
   line-height: 1.2;
   letter-spacing: -0.01em;
 }
 
-:is(.phone, .desktop) .recs-head p {
+.phone .recs-head p {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -780,18 +771,18 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .recs-head p:empty {
+.phone .recs-head p:empty {
   display: none;
 }
 
-:is(.phone, .desktop) #recs-refresh {
+.phone #recs-refresh {
   width: 44px;
   height: 44px;
   margin: -6px -10px 0 0;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) #recs-refresh:disabled {
+.phone #recs-refresh:disabled {
   color: var(--text-3);
 }
 
@@ -807,7 +798,7 @@
   box-shadow: 0 8px 20px oklch(0.06 0.02 280 / 0.6);
 }
 
-:is(.phone, .desktop) .spinner {
+.phone .spinner {
   display: block;
 }
 
@@ -837,11 +828,11 @@
   opacity: 1;
 }
 
-:is(.phone, .desktop) .no-results {
+.phone .no-results {
   padding-top: 72px;
 }
 
-:is(.phone, .desktop) .no-results h2 {
+.phone .no-results h2 {
   margin-top: 10px;
   font-size: 40px;
   line-height: 0.95;
@@ -849,14 +840,14 @@
   overflow-wrap: anywhere;
 }
 
-:is(.phone, .desktop) .no-results p {
+.phone .no-results p {
   margin: 14px 0 0;
   font-size: 16px;
   line-height: 1.45;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .try {
+.phone .try {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -867,18 +858,18 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .try .chip-label {
+.phone .try .chip-label {
   min-height: 32px;
   padding: 0 10px;
 }
 
 /* Loading: placeholder rows shaped like songs. */
-:is(.phone, .desktop) .loading-rows {
+.phone .loading-rows {
   gap: 0;
   margin: 0 -24px;
 }
 
-:is(.phone, .desktop) .sk-row {
+.phone .sk-row {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -886,7 +877,7 @@
   padding: 0 24px;
 }
 
-:is(.phone, .desktop) .sk-art {
+.phone .sk-art {
   flex: none;
   width: 48px;
   height: 48px;
@@ -894,28 +885,28 @@
   background: var(--surface);
 }
 
-:is(.phone, .desktop) .sk-lines {
+.phone .sk-lines {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
 
-:is(.phone, .desktop) .sk-lines b,
-:is(.phone, .desktop) .sk-lines i {
+.phone .sk-lines b,
+.phone .sk-lines i {
   height: 12px;
   border-radius: 6px;
   background: var(--surface-2);
 }
 
-:is(.phone, .desktop) .sk-lines i {
+.phone .sk-lines i {
   height: 10px;
   background: var(--surface);
 }
 
 /* ---- empty states ---------------------------------------------------------------- */
 
-:is(.phone, .desktop) .empty {
+.phone .empty {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -925,7 +916,7 @@
 }
 
 /* The icon sits in a rounded tile. */
-:is(.phone, .desktop) .empty > .icon {
+.phone .empty > .icon {
   box-sizing: content-box;
   width: 40px;
   height: 40px;
@@ -936,7 +927,7 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .empty h2 {
+.phone .empty h2 {
   margin-top: 24px;
   font-size: 36px;
   line-height: 0.95;
@@ -944,14 +935,14 @@
   color: var(--text);
 }
 
-:is(.phone, .desktop) .empty p {
+.phone .empty p {
   max-width: 300px;
   margin-top: 12px;
   font-size: 16px;
   line-height: 1.4;
 }
 
-:is(.phone, .desktop) .banner {
+.phone .banner {
   margin: 18px 0 0;
   padding: 16px 18px;
   flex-wrap: wrap;
@@ -961,7 +952,7 @@
 }
 
 /* Offline: amber, never red. */
-:is(.phone, .desktop) .offline-banner {
+.phone .offline-banner {
   display: flex;
   align-items: center;
   gap: 12px;
@@ -974,18 +965,18 @@
   color: var(--alert);
 }
 
-:is(.phone, .desktop) .offline-banner span {
+.phone .offline-banner span {
   display: flex;
   flex-direction: column;
   gap: 2px;
 }
 
-:is(.phone, .desktop) .offline-banner b {
+.phone .offline-banner b {
   font-size: 16px;
   color: oklch(0.88 0.1 80);
 }
 
-:is(.phone, .desktop) .offline-banner small {
+.phone .offline-banner small {
   font-family: var(--mono);
   font-size: 12px;
   color: oklch(0.8 0.06 80);
@@ -1426,7 +1417,7 @@
 }
 
 /* Shuffle on: lit, like the player's own switch. */
-:is(.phone, .desktop) .shuffle-toggle.on {
+.phone .shuffle-toggle.on {
   border-color: var(--red);
   color: var(--red);
 }
@@ -1454,7 +1445,7 @@
   margin-left: auto;
 }
 
-:is(.phone, .desktop) [data-hero="follow"].on {
+.phone [data-hero="follow"].on {
   color: var(--red);
 }
 
@@ -1509,11 +1500,11 @@
 }
 
 /* A mix's name on its cover, as Spotify's Daily Mixes have. */
-:is(.phone, .desktop) .card-art:has(.card-badge) {
+.phone .card-art:has(.card-badge) {
   position: relative;
 }
 
-:is(.phone, .desktop) .card-badge {
+.phone .card-badge {
   position: absolute;
   left: 0;
   right: 0;
@@ -1546,12 +1537,12 @@
 }
 
 /* Search: Songs, Artists, Albums. */
-:is(.phone, .desktop) .search-tabs {
+.phone .search-tabs {
   margin: 16px 0 8px;
 }
 
 /* Search: an artist or album; also the artist a search names, above the songs. */
-:is(.phone, .desktop) .page-row {
+.phone .page-row {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -1563,7 +1554,7 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .page-row-art {
+.phone .page-row-art {
   flex: none;
   display: grid;
   place-items: center;
@@ -1575,17 +1566,17 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .page-row-art.round {
+.phone .page-row-art.round {
   border-radius: 50%;
 }
 
-:is(.phone, .desktop) .page-row-art img {
+.phone .page-row-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-:is(.phone, .desktop) .page-row-text {
+.phone .page-row-text {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1593,14 +1584,14 @@
   gap: 4px;
 }
 
-:is(.phone, .desktop) .page-row-text b {
+.phone .page-row-text b {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 17px;
 }
 
-:is(.phone, .desktop) .page-row-text small {
+.phone .page-row-text small {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1609,12 +1600,12 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .page-row > .icon {
+.phone .page-row > .icon {
   flex: none;
   color: var(--text-3);
 }
 
-:is(.phone, .desktop) .page-row:active {
+.phone .page-row:active {
   opacity: 0.7;
 }
 
@@ -1642,14 +1633,14 @@
 }
 
 /* Liked songs and playlists: find in the list, and sort it. */
-:is(.phone, .desktop) .list-tools {
+.phone .list-tools {
   display: flex;
   align-items: center;
   gap: 8px;
   margin: 18px 0 4px;
 }
 
-:is(.phone, .desktop) .find-box {
+.phone .find-box {
   flex: 1;
   min-width: 0;
   display: flex;
@@ -1663,11 +1654,11 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .find-box:focus-within {
+.phone .find-box:focus-within {
   box-shadow: 0 0 0 2px var(--red);
 }
 
-:is(.phone, .desktop) .find-box input {
+.phone .find-box input {
   flex: 1;
   min-width: 0;
   height: 100%;
@@ -1679,17 +1670,17 @@
   font-size: 15px;
 }
 
-:is(.phone, .desktop) .find-box input::placeholder {
+.phone .find-box input::placeholder {
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) #sort-btn {
+.phone #sort-btn {
   flex: none;
   width: 44px;
   height: 44px;
 }
 
-:is(.phone, .desktop) #sort-btn.on {
+.phone #sort-btn.on {
   color: var(--red);
 }
 
@@ -1701,37 +1692,32 @@
 
 /* ---- Home and Library ----------------------------------------------------------- */
 
-/* Phones list playlists on Library and Home instead. */
-.phone .sidebar {
-  display: none;
-}
-
-:is(.phone, .desktop) .head-row {
+.phone .head-row {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   width: 100%;
 }
 
-:is(.phone, .desktop) .head-row .icon-btn {
+.phone .head-row .icon-btn {
   border-radius: 50%;
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
 /* Home's shortcuts: two columns of small tiles, cover on the left. */
-:is(.phone, .desktop) .shortcuts {
+.phone .shortcuts {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 8px;
   margin-top: 22px;
 }
 
-:is(.phone, .desktop) .shortcuts[hidden] {
+.phone .shortcuts[hidden] {
   display: none;
 }
 
-:is(.phone, .desktop) .shortcut {
+.phone .shortcut {
   display: flex;
   align-items: center;
   gap: 10px;
@@ -1747,11 +1733,11 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .shortcut:active {
+.phone .shortcut:active {
   background: var(--surface-3);
 }
 
-:is(.phone, .desktop) .sc-art {
+.phone .sc-art {
   display: grid;
   place-items: center;
   flex: none;
@@ -1762,13 +1748,13 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .sc-art img {
+.phone .sc-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-:is(.phone, .desktop) .sc-name {
+.phone .sc-name {
   display: -webkit-box;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
@@ -1778,7 +1764,7 @@
 }
 
 /* Liked songs: a red heart glowing on a dark tile, like its page's header. */
-:is(.phone, .desktop) .liked-art {
+.phone .liked-art {
   display: grid;
   place-items: center;
   width: 100%;
@@ -1787,23 +1773,23 @@
   color: var(--red);
 }
 
-:is(.phone, .desktop) .liked-art .icon {
+.phone .liked-art .icon {
   filter: drop-shadow(0 0 10px oklch(0.63 0.22 25 / 0.6));
 }
 
-:is(.phone, .desktop) #home-recs .recs-head {
+.phone #home-recs .recs-head {
   margin-top: 30px;
 }
 
 /* Library: a grid of covers, ending with a tile that makes a playlist. */
-:is(.phone, .desktop) .pl-grid {
+.phone .pl-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px 16px;
   margin-top: 22px;
 }
 
-:is(.phone, .desktop) .pl-tile {
+.phone .pl-tile {
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1817,7 +1803,7 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .pl-art {
+.phone .pl-art {
   display: grid;
   place-items: center;
   width: 100%;
@@ -1830,33 +1816,33 @@
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .pl-art img {
+.phone .pl-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-:is(.phone, .desktop) .pl-art .icon {
+.phone .pl-art .icon {
   width: 36px;
   height: 36px;
 }
 
-:is(.phone, .desktop) .pl-tile:active .pl-art {
+.phone .pl-tile:active .pl-art {
   scale: 0.97;
 }
 
 /* A followed artist. */
-:is(.phone, .desktop) .pl-tile.artist .pl-art {
+.phone .pl-tile.artist .pl-art {
   border-radius: 50%;
 }
 
-:is(.phone, .desktop) .pl-name {
+.phone .pl-name {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
-:is(.phone, .desktop) .pl-sub {
+.phone .pl-sub {
   font-family: var(--mono);
   font-size: 12px;
   font-weight: 400;
@@ -1864,23 +1850,23 @@
 }
 
 /* A pinned playlist. */
-:is(.phone, .desktop) .pl-sub .icon {
+.phone .pl-sub .icon {
   margin: 0 4px -2px 0;
   color: var(--red);
 }
 
-:is(.phone, .desktop) .pl-new .pl-art {
+.phone .pl-new .pl-art {
   background: none;
   border: 1.5px dashed oklch(0.42 0.014 265);
 }
 
-:is(.phone, .desktop) .pl-new .pl-name {
+.phone .pl-new .pl-name {
   color: var(--text-2);
 }
 
 /* ---- Search: recent songs and genres -------------------------------------------- */
 
-:is(.phone, .desktop) .browse-head {
+.phone .browse-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -1888,29 +1874,29 @@
   margin: 26px 0 8px;
 }
 
-:is(.phone, .desktop) .browse-head h2 {
+.phone .browse-head h2 {
   font-size: 22px;
   font-weight: 700;
   letter-spacing: -0.01em;
 }
 
-:is(.phone, .desktop) .browse-head .text-btn {
+.phone .browse-head .text-btn {
   margin-right: -8px;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .track [data-act="remove"] {
+.phone .track [data-act="remove"] {
   grid-column: 5;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .genres {
+.phone .genres {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 12px;
 }
 
-:is(.phone, .desktop) .genre {
+.phone .genre {
   display: flex;
   align-items: flex-start;
   min-width: 0;
@@ -1929,24 +1915,24 @@
   transition: scale 0.16s ease-out;
 }
 
-:is(.phone, .desktop) .genre:active {
+.phone .genre:active {
   scale: 0.97;
   transition-duration: 0.09s;
 }
 
 /* Explore: a card row's title with a button beside it (the charts' country). */
-:is(.phone, .desktop) .section-head {
+.phone .section-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
 }
 
-:is(.phone, .desktop) .section-head h2 {
+.phone .section-head h2 {
   min-width: 0;
 }
 
-:is(.phone, .desktop) .explore-country {
+.phone .explore-country {
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -1965,11 +1951,11 @@
   text-overflow: ellipsis;
 }
 
-:is(.phone, .desktop) .explore-country:disabled {
+.phone .explore-country:disabled {
   opacity: 0.5;
 }
 
-:is(.phone, .desktop) .explore-wait {
+.phone .explore-wait {
   display: grid;
   place-items: center;
   padding: 48px 0;
@@ -1977,21 +1963,21 @@
 }
 
 /* A mood or genre page: its color in place of a cover. */
-:is(.phone, .desktop) .main[data-view="mood"] .hero-art {
+.phone .main[data-view="mood"] .hero-art {
   background: linear-gradient(135deg, var(--page-art), color-mix(in oklab, var(--page-art) 55%, black));
 }
 
-:is(.phone, .desktop) .main[data-view="mood"] .hero-art .art-fallback {
+.phone .main[data-view="mood"] .hero-art .art-fallback {
   color: oklch(0.98 0.005 265 / 0.85);
 }
 
 /* ---- settings ------------------------------------------------------------------ */
 
-:is(.phone, .desktop) .main[data-view="settings"] .section-label {
+.phone .main[data-view="settings"] .section-label {
   margin: 26px 0 10px;
 }
 
-:is(.phone, .desktop) .box {
+.phone .box {
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -2000,29 +1986,29 @@
   border: 1px solid var(--line);
 }
 
-:is(.phone, .desktop) .engine-box {
+.phone .engine-box {
   gap: 14px;
   padding: 18px;
 }
 
-:is(.phone, .desktop) .engine-line {
+.phone .engine-line {
   display: flex;
   align-items: baseline;
   gap: 10px;
 }
 
-:is(.phone, .desktop) .engine-line b {
+.phone .engine-line b {
   font-size: 20px;
   font-weight: 700;
 }
 
-:is(.phone, .desktop) .mono {
+.phone .mono {
   font-family: var(--mono);
   font-size: 13px;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .pill {
+.phone .pill {
   display: flex;
   align-items: center;
   align-self: center;
@@ -2034,36 +2020,36 @@
   font-size: 12px;
 }
 
-:is(.phone, .desktop) .pill i {
+.phone .pill i {
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: currentColor;
 }
 
-:is(.phone, .desktop) .pill.ok {
+.phone .pill.ok {
   background: oklch(0.76 0.15 155 / 0.12);
   color: oklch(0.82 0.13 155);
 }
 
-:is(.phone, .desktop) .pill.ok i {
+.phone .pill.ok i {
   background: var(--ok);
   box-shadow: 0 0 8px oklch(0.76 0.15 155 / 0.7);
 }
 
-:is(.phone, .desktop) .pill.warn {
+.phone .pill.warn {
   background: oklch(0.8 0.14 75 / 0.12);
   color: var(--alert);
 }
 
-:is(.phone, .desktop) .btn.outline {
+.phone .btn.outline {
   justify-content: center;
   height: 48px;
   border-radius: 24px;
   font-size: 14px;
 }
 
-:is(.phone, .desktop) .setting {
+.phone .setting {
   display: flex;
   align-items: center;
   gap: 16px;
@@ -2072,12 +2058,12 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .setting + .setting {
+.phone .setting + .setting {
   position: relative;
 }
 
 /* A divider that starts under the text, past the icon. */
-:is(.phone, .desktop) .setting + .setting::before {
+.phone .setting + .setting::before {
   content: "";
   position: absolute;
   top: 0;
@@ -2087,46 +2073,46 @@
   background: var(--line);
 }
 
-:is(.phone, .desktop) .setting span {
+.phone .setting span {
   flex: 1;
   display: flex;
   flex-direction: column;
   gap: 3px;
 }
 
-:is(.phone, .desktop) .setting b {
+.phone .setting b {
   font-size: 17px;
   font-weight: 600;
 }
 
-:is(.phone, .desktop) .setting small,
-:is(.phone, .desktop) .setting > .icon:last-child {
+.phone .setting small,
+.phone .setting > .icon:last-child {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text-2);
 }
 
 /* Crossfade: the slider runs under the text, lined up with it. */
-:is(.phone, .desktop) .range-setting {
+.phone .range-setting {
   flex-wrap: wrap;
   row-gap: 6px;
   padding-top: 16px;
   padding-bottom: 12px;
 }
 
-:is(.phone, .desktop) .range-setting .slider {
+.phone .range-setting .slider {
   flex: 1 0 calc(100% - 40px);
   height: 32px;
   margin-left: 40px;
 }
 
-:is(.phone, .desktop) .range-setting .slider::-webkit-slider-runnable-track {
+.phone .range-setting .slider::-webkit-slider-runnable-track {
   height: 6px;
   border-radius: 3px;
   background: linear-gradient(to right, var(--red) var(--p), var(--line) var(--p));
 }
 
-:is(.phone, .desktop) .range-setting .slider::-webkit-slider-thumb {
+.phone .range-setting .slider::-webkit-slider-thumb {
   opacity: 1;
   width: 20px;
   height: 20px;
@@ -2135,7 +2121,7 @@
 }
 
 /* An on/off switch that lights red when on. */
-:is(.phone, .desktop) .switch {
+.phone .switch {
   position: relative;
   flex: none;
   width: 48px;
@@ -2145,7 +2131,7 @@
   transition: background 0.2s;
 }
 
-:is(.phone, .desktop) .switch::after {
+.phone .switch::after {
   content: "";
   position: absolute;
   top: 4px;
@@ -2157,17 +2143,17 @@
   transition: translate 0.2s var(--ease), background 0.2s;
 }
 
-:is(.phone, .desktop) [aria-checked="true"] .switch {
+.phone [aria-checked="true"] .switch {
   background: var(--red);
 }
 
-:is(.phone, .desktop) [aria-checked="true"] .switch::after {
+.phone [aria-checked="true"] .switch::after {
   translate: 20px 0;
   background: var(--text);
 }
 
 /* Download quality: one choice, ticked in red. */
-:is(.phone, .desktop) .tick {
+.phone .tick {
   display: grid;
   place-items: center;
   flex: none;
@@ -2176,11 +2162,11 @@
   visibility: hidden;
 }
 
-:is(.phone, .desktop) .choice[aria-pressed="true"] .tick {
+.phone .choice[aria-pressed="true"] .tick {
   visibility: visible;
 }
 
-:is(.phone, .desktop) .setting-note {
+.phone .setting-note {
   margin: 10px 4px 0;
   font-family: var(--mono);
   font-size: 12px;
@@ -2931,15 +2917,6 @@
   margin: 8px 0 6px;
 }
 
-/* Phones set the volume with their own buttons; the mini player and the
-   Now Playing panel are desktop only. */
-.phone #btn-now,
-.phone #btn-mini,
-.phone #btn-mute,
-.phone #volume {
-  display: none;
-}
-
 /* ---- queue and lyrics: full-screen sheets ------------------------------------- */
 
 .phone .queue-panel {
@@ -3360,7 +3337,7 @@
   bottom: auto;
 }
 
-:is(.phone, .desktop) .toast {
+.phone .toast {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -3376,16 +3353,16 @@
   box-shadow: 0 10px 24px oklch(0.06 0.02 280 / 0.6);
 }
 
-:is(.phone, .desktop) .toast:has(.toast-act) {
+.phone .toast:has(.toast-act) {
   padding-right: 8px;
 }
 
-:is(.phone, .desktop) .toast.error {
+.phone .toast.error {
   background: var(--surface-2);
   color: var(--alert);
 }
 
-:is(.phone, .desktop) .toast-act {
+.phone .toast-act {
   flex: none;
   height: 44px;
   padding: 0 12px;
@@ -3397,28 +3374,28 @@
   color: var(--text);
 }
 
-:is(.phone, .desktop) .dialog-backdrop {
+.phone .dialog-backdrop {
   background: var(--scrim);
 }
 
-:is(.phone, .desktop) .dialog {
+.phone .dialog {
   padding: 24px;
   border-radius: 28px;
   background: var(--surface);
   border: 1px solid var(--line);
 }
 
-:is(.phone, .desktop) .dialog h2 {
+.phone .dialog h2 {
   font-size: 24px;
   font-weight: 800;
   font-stretch: 85%;
 }
 
-:is(.phone, .desktop) .dialog p {
+.phone .dialog p {
   font-size: 15px;
 }
 
-:is(.phone, .desktop) .dialog input {
+.phone .dialog input {
   height: 52px;
   padding: 0 18px;
   border-radius: 26px;
@@ -3427,12 +3404,12 @@
   font-size: 16px;
 }
 
-:is(.phone, .desktop) .dialog input:focus {
+.phone .dialog input:focus {
   border-color: var(--line);
   box-shadow: 0 0 0 2px var(--red);
 }
 
-:is(.phone, .desktop) .dialog-actions .btn {
+.phone .dialog-actions .btn {
   height: 48px;
   font-size: 14px;
 }
@@ -3455,13 +3432,13 @@
   font-weight: 700;
 }
 
-:is(.phone, .desktop) .chip-btn {
+.phone .chip-btn {
   font-family: var(--mono);
   font-size: 12px;
   text-transform: uppercase;
 }
 
-:is(.phone, .desktop) .chip-btn.on {
+.phone .chip-btn.on {
   background: var(--red);
   color: var(--bg);
 }
@@ -3483,8 +3460,8 @@
   padding-right: 4px;
 }
 
-:is(.phone, .desktop) .db,
-:is(.phone, .desktop) .hz {
+.phone .db,
+.phone .hz {
   font-family: var(--mono);
   font-size: 10px;
 }
@@ -3583,7 +3560,7 @@
 }
 
 /* Liked songs: a heart on a tile above the title, and the count below it. */
-:is(.phone, .desktop) .head-tile {
+.phone .head-tile {
   display: flex;
   align-items: center;
   justify-content: center;
@@ -3596,30 +3573,30 @@
   color: var(--red);
 }
 
-:is(.phone, .desktop) .head-tile .icon {
+.phone .head-tile .icon {
   filter: drop-shadow(0 0 10px oklch(0.63 0.22 25 / 0.6));
 }
 
-:is(.phone, .desktop) .head-count {
+.phone .head-count {
   display: block;
   margin-top: 8px;
 }
 
-:is(.phone, .desktop) .head-actions:not(:empty) {
+.phone .head-actions:not(:empty) {
   margin-bottom: 18px;
 }
 
 /* Emoji in a big title stay small, as in "Temazos 😈🥵". */
-:is(.phone, .desktop) .hero h1 .emoji {
+.phone .hero h1 .emoji {
   font-size: 0.4em;
   letter-spacing: 0;
 }
 
-:is(.phone, .desktop) #recs-list > .loading-rows {
+.phone #recs-list > .loading-rows {
   margin: 0;
 }
 
-:is(.phone, .desktop) .page-bar + .view-head {
+.phone .page-bar + .view-head {
   padding-top: 4px;
 }
 
@@ -3631,7 +3608,7 @@
 /* ---- Profile: your listening --------------------------------------------------- */
 
 /* Week, month, year, all time; a red pill slides to the one picked. */
-:is(.phone, .desktop) .period {
+.phone .period {
   position: relative;
   display: grid;
   grid-template-columns: repeat(var(--n, 4), minmax(0, 1fr));
@@ -3642,7 +3619,7 @@
   border: 1px solid var(--line);
 }
 
-:is(.phone, .desktop) .period-pill {
+.phone .period-pill {
   position: absolute;
   top: 4px;
   bottom: 4px;
@@ -3655,7 +3632,7 @@
   transition: transform 0.38s cubic-bezier(0.3, 1.3, 0.5, 1);
 }
 
-:is(.phone, .desktop) .period button {
+.phone .period button {
   position: relative;
   height: 40px;
   padding: 0;
@@ -3672,20 +3649,20 @@
   transition: color 0.25s var(--ease);
 }
 
-:is(.phone, .desktop) .period button[aria-selected="true"] {
+.phone .period button[aria-selected="true"] {
   color: var(--bg);
 }
 
-:is(.phone, .desktop) #stats {
+.phone #stats {
   transition: opacity 0.2s;
 }
 
-:is(.phone, .desktop) #stats.dim {
+.phone #stats.dim {
   opacity: 0.4;
 }
 
 /* Each part rises into place a beat after the one before. */
-:is(.phone, .desktop) .rise {
+.phone .rise {
   animation: rise 0.5s var(--ease) both;
   animation-delay: calc(var(--d, 0) * 45ms);
 }
@@ -3697,7 +3674,7 @@
   }
 }
 
-:is(.phone, .desktop) .fade-in {
+.phone .fade-in {
   animation: fade-in 0.4s var(--ease) both;
 }
 
@@ -3707,7 +3684,7 @@
   }
 }
 
-:is(.phone, .desktop) .stat-hero {
+.phone .stat-hero {
   display: flex;
   flex-direction: column;
   margin-top: 18px;
@@ -3719,19 +3696,19 @@
   border: 1px solid var(--line);
 }
 
-:is(.phone, .desktop) .stat-label,
-:is(.phone, .desktop) .stat-sub {
+.phone .stat-label,
+.phone .stat-sub {
   font-family: var(--mono);
   font-size: 12px;
   letter-spacing: 0.04em;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .stat-label {
+.phone .stat-label {
   text-transform: uppercase;
 }
 
-:is(.phone, .desktop) .stat-num {
+.phone .stat-num {
   margin: 6px 0 4px;
   font-size: 64px;
   font-weight: 800;
@@ -3741,7 +3718,7 @@
 }
 
 /* The top artist gets a big photo; the rest scroll along under it. */
-:is(.phone, .desktop) .top-artist {
+.phone .top-artist {
   position: relative;
   display: flex;
   align-items: center;
@@ -3754,17 +3731,17 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .top-artist .ta-photo {
+.phone .top-artist .ta-photo {
   width: 112px;
   height: 112px;
   box-shadow: 0 0 40px var(--red-glow);
 }
 
-:is(.phone, .desktop) .top-artist .ta-text b {
+.phone .top-artist .ta-text b {
   font-size: 26px;
 }
 
-:is(.phone, .desktop) .top-artist .ta-rank {
+.phone .top-artist .ta-rank {
   left: 82px;
   top: 82px;
   width: 30px;
@@ -3772,7 +3749,7 @@
   font-size: 14px;
 }
 
-:is(.phone, .desktop) .artist-row {
+.phone .artist-row {
   display: flex;
   gap: 16px;
   margin: 18px -24px 0;
@@ -3781,7 +3758,7 @@
   scroll-snap-type: x proximity;
 }
 
-:is(.phone, .desktop) .artist-chip {
+.phone .artist-chip {
   position: relative;
   display: flex;
   flex-direction: column;
@@ -3795,26 +3772,26 @@
   scroll-snap-align: start;
 }
 
-:is(.phone, .desktop) .artist-chip .ta-photo {
+.phone .artist-chip .ta-photo {
   width: 76px;
   height: 76px;
 }
 
-:is(.phone, .desktop) .artist-chip .ta-rank {
+.phone .artist-chip .ta-rank {
   left: 56px;
   top: 54px;
 }
 
-:is(.phone, .desktop) .artist-chip .ta-text {
+.phone .artist-chip .ta-text {
   align-items: center;
   margin-top: 8px;
 }
 
-:is(.phone, .desktop) .artist-chip .ta-text b {
+.phone .artist-chip .ta-text b {
   font-size: 14px;
 }
 
-:is(.phone, .desktop) .ta-photo {
+.phone .ta-photo {
   display: grid;
   place-items: center;
   flex: none;
@@ -3824,14 +3801,14 @@
   color: var(--text-3);
 }
 
-:is(.phone, .desktop) .ta-photo img,
-:is(.phone, .desktop) .al-art img {
+.phone .ta-photo img,
+.phone .al-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-:is(.phone, .desktop) .ta-rank {
+.phone .ta-rank {
   position: absolute;
   display: grid;
   place-items: center;
@@ -3846,13 +3823,13 @@
   box-shadow: 0 0 0 3px var(--bg);
 }
 
-:is(.phone, .desktop) .ta-text {
+.phone .ta-text {
   display: flex;
   flex-direction: column;
   min-width: 0;
 }
 
-:is(.phone, .desktop) .ta-text b {
+.phone .ta-text b {
   overflow: hidden;
   font-weight: 700;
   white-space: nowrap;
@@ -3860,44 +3837,44 @@
   max-width: 100%;
 }
 
-:is(.phone, .desktop) .ta-text small {
+.phone .ta-text small {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text-2);
 }
 
 /* Top songs: the rank, then a red bar for how often each played. */
-:is(.phone, .desktop) .top-songs .track {
+.phone .top-songs .track {
   grid-template-columns: 22px 48px minmax(0, 1fr) auto 40px 44px;
   height: 78px;
   padding-left: 14px;
   contain-intrinsic-size: auto 78px;
 }
 
-:is(.phone, .desktop) .top-songs .np-bars {
+.phone .top-songs .np-bars {
   grid-column: 4;
 }
 
-:is(.phone, .desktop) .top-songs .like {
+.phone .top-songs .like {
   grid-column: 5;
 }
 
-:is(.phone, .desktop) .top-songs [data-act="more"] {
+.phone .top-songs [data-act="more"] {
   grid-column: 6;
 }
 
-:is(.phone, .desktop) .ts-rank {
+.phone .ts-rank {
   font-family: var(--mono);
   font-size: 14px;
   color: var(--text-2);
   text-align: center;
 }
 
-:is(.phone, .desktop) .top-songs .track:first-child .ts-rank {
+.phone .top-songs .track:first-child .ts-rank {
   color: var(--red-text);
 }
 
-:is(.phone, .desktop) .ts-plays {
+.phone .ts-plays {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -3907,7 +3884,7 @@
   color: var(--text-3);
 }
 
-:is(.phone, .desktop) .ts-plays i {
+.phone .ts-plays i {
   width: calc(var(--w, 1) * 72px);
   min-width: 6px;
   height: 4px;
@@ -3924,7 +3901,7 @@
   }
 }
 
-:is(.phone, .desktop) .top-albums {
+.phone .top-albums {
   display: flex;
   gap: 14px;
   margin: 14px -24px 0;
@@ -3933,7 +3910,7 @@
   scroll-snap-type: x proximity;
 }
 
-:is(.phone, .desktop) .top-album {
+.phone .top-album {
   display: flex;
   flex-direction: column;
   flex: none;
@@ -3945,7 +3922,7 @@
   scroll-snap-align: start;
 }
 
-:is(.phone, .desktop) .al-art {
+.phone .al-art {
   position: relative;
   display: grid;
   place-items: center;
@@ -3957,13 +3934,13 @@
   color: var(--text-3);
 }
 
-:is(.phone, .desktop) .al-art .ta-rank {
+.phone .al-art .ta-rank {
   left: 8px;
   top: 8px;
   box-shadow: none;
 }
 
-:is(.phone, .desktop) .top-album b {
+.phone .top-album b {
   margin-top: 10px;
   overflow: hidden;
   font-size: 16px;
@@ -3972,7 +3949,7 @@
   text-overflow: ellipsis;
 }
 
-:is(.phone, .desktop) .top-album small {
+.phone .top-album small {
   overflow: hidden;
   font-family: var(--mono);
   font-size: 12px;
@@ -3988,13 +3965,13 @@
 }
 
 /* Your music: songs imported from the phone, a note on a plain tile. */
-:is(.phone, .desktop) .music-art,
-:is(.phone, .desktop) .head-tile.music-tile {
+.phone .music-art,
+.phone .head-tile.music-tile {
   color: var(--text);
 }
 
-:is(.phone, .desktop) .music-art .icon,
-:is(.phone, .desktop) .head-tile.music-tile .icon {
+.phone .music-art .icon,
+.phone .head-tile.music-tile .icon {
   filter: none;
 }
 
@@ -4002,7 +3979,7 @@
   padding-top: 32px;
 }
 
-:is(.phone, .desktop) .empty-actions {
+.phone .empty-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -4152,7 +4129,7 @@
 }
 
 /* Profile's "Your 2026 in music", and its card in the dialog. */
-:is(.phone, .desktop) .year-btn {
+.phone .year-btn {
   display: flex;
   align-items: center;
   gap: 14px;
@@ -4168,11 +4145,11 @@
   text-align: left;
 }
 
-:is(.phone, .desktop) .year-btn > .icon:first-child {
+.phone .year-btn > .icon:first-child {
   color: var(--red);
 }
 
-:is(.phone, .desktop) .year-btn span {
+.phone .year-btn span {
   flex: 1;
   display: flex;
   flex-direction: column;
@@ -4180,18 +4157,18 @@
   min-width: 0;
 }
 
-:is(.phone, .desktop) .year-btn b {
+.phone .year-btn b {
   font-size: 17px;
   font-weight: 700;
 }
 
-:is(.phone, .desktop) .year-btn small {
+.phone .year-btn small {
   font-family: var(--mono);
   font-size: 12px;
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .year-card {
+.phone .year-card {
   display: block;
   width: auto;
   max-width: 100%;
@@ -4202,19 +4179,19 @@
 
 /* ---- podcasts ---------------------------------------------------------------- */
 
-:is(.phone, .desktop) .pod-follow {
+.phone .pod-follow {
   height: 40px;
   padding: 0 18px;
   font-size: 13px;
 }
 
-:is(.phone, .desktop) .pod-follow.on {
+.phone .pod-follow.on {
   border-color: var(--line);
   color: var(--text-2);
 }
 
 /* A show's description: three lines, all of it when tapped. */
-:is(.phone, .desktop) .pod-about {
+.phone .pod-about {
   display: -webkit-box;
   margin: 0 0 12px;
   overflow: hidden;
@@ -4225,20 +4202,20 @@
   line-height: 1.45;
 }
 
-:is(.phone, .desktop) .pod-about.open {
+.phone .pod-about.open {
   -webkit-line-clamp: unset;
 }
 
-:is(.phone, .desktop) .episode {
+.phone .episode {
   padding: 16px 0 14px;
   border-bottom: 1px solid color-mix(in oklch, var(--line) 60%, transparent);
 }
 
-:is(.phone, .desktop) .episode:last-child {
+.phone .episode:last-child {
   border-bottom: 0;
 }
 
-:is(.phone, .desktop) .ep-show {
+.phone .ep-show {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -4249,14 +4226,14 @@
   text-transform: uppercase;
 }
 
-:is(.phone, .desktop) .ep-show > span:last-child {
+.phone .ep-show > span:last-child {
   min-width: 0;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
 }
 
-:is(.phone, .desktop) .ep-art {
+.phone .ep-art {
   flex: none;
   width: 28px;
   height: 28px;
@@ -4265,13 +4242,13 @@
   background: var(--surface);
 }
 
-:is(.phone, .desktop) .ep-art img {
+.phone .ep-art img {
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
 
-:is(.phone, .desktop) .ep-title {
+.phone .ep-title {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -4281,11 +4258,11 @@
   line-height: 1.3;
 }
 
-:is(.phone, .desktop) .episode.playing .ep-title {
+.phone .episode.playing .ep-title {
   color: var(--red-text);
 }
 
-:is(.phone, .desktop) .ep-desc {
+.phone .ep-desc {
   display: -webkit-box;
   margin-top: 4px;
   overflow: hidden;
@@ -4296,14 +4273,14 @@
   line-height: 1.4;
 }
 
-:is(.phone, .desktop) .ep-foot {
+.phone .ep-foot {
   display: flex;
   align-items: center;
   gap: 10px;
   margin-top: 10px;
 }
 
-:is(.phone, .desktop) .ep-meta {
+.phone .ep-meta {
   display: flex;
   align-items: center;
   min-width: 0;
@@ -4315,12 +4292,12 @@
   text-overflow: ellipsis;
 }
 
-:is(.phone, .desktop) .episode.played .ep-title,
-:is(.phone, .desktop) .episode.played .ep-desc {
+.phone .episode.played .ep-title,
+.phone .episode.played .ep-desc {
   opacity: 0.6;
 }
 
-:is(.phone, .desktop) .ep-bar {
+.phone .ep-bar {
   flex: none;
   width: 48px;
   height: 3px;
@@ -4329,24 +4306,24 @@
   background: var(--line);
 }
 
-:is(.phone, .desktop) .ep-bar > i {
+.phone .ep-bar > i {
   display: block;
   height: 100%;
   background: var(--red);
 }
 
-:is(.phone, .desktop) .ep-actions {
+.phone .ep-actions {
   display: flex;
   align-items: center;
   gap: 4px;
   margin-left: auto;
 }
 
-:is(.phone, .desktop) .ep-actions .icon-btn {
+.phone .ep-actions .icon-btn {
   color: var(--text-2);
 }
 
-:is(.phone, .desktop) .ep-play {
+.phone .ep-play {
   display: grid;
   place-items: center;
   width: 38px;
@@ -4368,7 +4345,7 @@
   position: relative;
 }
 
-:is(.phone, .desktop) .skip-n {
+.phone .skip-n {
   position: absolute;
   inset: 0;
   display: grid;
@@ -4384,7 +4361,7 @@
   color: var(--text);
 }
 
-:is(.phone, .desktop) .speed {
+.phone .speed {
   font-family: var(--mono);
   font-size: 13px;
   font-weight: 500;
@@ -4392,19 +4369,19 @@
 
 /* ---- smart shuffle ------------------------------------------------------------- */
 
-:is(.phone, .desktop) .q-spark {
+.phone .q-spark {
   display: inline-flex;
   margin-right: 5px;
   vertical-align: -2px;
   color: var(--red-text);
 }
 
-:is(.phone, .desktop) .q-spark .icon {
+.phone .q-spark .icon {
   width: 13px;
   height: 13px;
 }
 
 /* List pages' Shuffle buttons name what they do: "Shuffle" or "Smart". */
-:is(.phone, .desktop) .btn.shuffle-toggle .lbl {
+.phone .btn.shuffle-toggle .lbl {
   display: inline;
 }

@@ -6,27 +6,9 @@
     <title>Cadence</title>
     <link rel="stylesheet" href="/src/styles.css" />
     <link rel="stylesheet" href="/src/phone.css" />
-    <link rel="stylesheet" href="/src/desktop.css" />
   </head>
   <body>
     <div class="app">
-      <nav class="sidebar">
-        <div class="brand"><svg class="mark" width="26" height="26" viewBox="14 14 72 72" aria-hidden="true"><defs><mask id="brand-m" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="70.01" cy="51.7" r="9"/></mask><mask id="brand-p" maskUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><rect width="100" height="100" fill="#fff"/><circle cx="50" cy="50" r="25"/></mask></defs><g mask="url(#brand-m)"><path d="M18.05 61.63A34 10 -20 0 1 46.58 40.6A34 10 -20 0 1 81.95 38.37" fill="none" stroke="#7a2229" stroke-width="5" stroke-linecap="round" mask="url(#brand-p)"/><path d="M30.5 50a19.5 19.5 0 1 0 39 0a19.5 19.5 0 1 0-39 0zM30.73 53H69.27A19.5 19.5 0 0 1 68.71 55.5H31.29A19.5 19.5 0 0 1 30.73 53zM32.7 59H67.3A19.5 19.5 0 0 1 65.37 62H34.63A19.5 19.5 0 0 1 32.7 59zM36.96 64.5H63.04A19.5 19.5 0 0 1 54.39 69H45.61A19.5 19.5 0 0 1 36.96 64.5z" fill="#e5343c" fill-rule="evenodd"/><path d="M81.95 38.37A34 10 -20 0 1 53.42 59.4A34 10 -20 0 1 18.05 61.63" fill="none" stroke="#7a2229" stroke-width="5" stroke-linecap="round"/></g><circle cx="70.01" cy="51.7" r="6" fill="#eef0f5"/></svg>Cadence</div>
-        <button class="nav-item" data-view="home" data-icon="home">Home</button>
-        <button class="nav-item" data-view="search" data-icon="search">Search</button>
-        <button class="nav-item" data-view="profile" data-icon="person">Profile</button>
-        <div class="playlists-head">
-          <button class="nav-item lib-head" data-view="library" data-icon="library">Your Library</button>
-          <button class="icon-btn tiny" id="playlist-new" title="New playlist or import" data-icon="add"></button>
-        </div>
-        <!-- Liked songs, Downloads, Your music, playlists, artists and podcasts (renderSidebar). -->
-        <div class="playlists" id="playlists"></div>
-        <div class="sidebar-foot">
-          <div class="engine" id="engine-status"></div>
-          <button class="icon-btn tiny" id="app-menu" title="Settings" data-icon="settings"></button>
-        </div>
-      </nav>
-
       <main class="main" id="view"></main>
 
       <aside class="queue-panel" id="queue-panel" hidden>
@@ -38,7 +20,7 @@
           <button class="icon-btn small panel-close" data-close-panel title="Close" data-icon="close"></button>
         </header>
         <div class="queue-list" id="queue-list"></div>
-        <!-- Phones: the queue covers the player, so it brings its own controls. -->
+        <!-- The queue covers the player, so it brings its own controls. -->
         <div class="q-transport">
           <div class="q-progress"><div id="q-progress"></div></div>
           <span class="q-time" id="q-time"></span>
@@ -48,16 +30,6 @@
         </div>
       </aside>
 
-      <!-- The desktop: the playing song, big, and what comes next. -->
-      <aside class="queue-panel now-panel" id="now-panel" hidden>
-        <header class="queue-head">
-          <h2 id="np-panel-from">Now playing</h2>
-          <button class="icon-btn small" id="np-panel-more" title="More" data-icon="more"></button>
-          <button class="icon-btn small panel-close" data-close-panel title="Close" data-icon="close"></button>
-        </header>
-        <div class="np-body" id="np-body"></div>
-      </aside>
-
       <aside class="queue-panel lyrics-panel" id="lyrics-panel" hidden>
         <header class="queue-head">
           <button class="icon-btn small panel-back" data-close-panel title="Back" data-icon="back"></button>
@@ -65,7 +37,7 @@
           <button class="icon-btn small panel-close" data-close-panel title="Close" data-icon="close"></button>
         </header>
         <div class="lyrics-body" id="lyrics-body"></div>
-        <!-- Phones: lines picked (hold one, then tap more) are shared as a card. -->
+        <!-- Lines picked (hold one, then tap more) are shared as a card. -->
         <div class="lyrics-pick" id="lyrics-pick" hidden>
           <button class="btn outline" id="lyrics-pick-cancel">Cancel</button>
           <button class="btn primary" id="lyrics-pick-share">Share</button>
@@ -76,7 +48,7 @@
         <button class="icon-btn np-close" id="np-close" title="Close" data-icon="chevronDown"></button>
         <div class="np-from" id="np-from"><span>Playing from</span><b></b></div>
         <button class="icon-btn np-more" id="np-more" title="More" data-icon="more"></button>
-        <!-- The player's first screen; phones scroll past it to .np-info. -->
+        <!-- The player's first screen; it scrolls on to .np-info. -->
         <div class="np-main">
         <div class="now">
           <div class="now-art" id="now-art"></div>
@@ -104,19 +76,15 @@
           </div>
         </div>
         <div class="extras">
-          <!-- Phones: where the music plays; tapping picks another place. -->
+          <!-- Where the music plays; tapping picks another place. -->
           <button class="icon-btn small np-out" id="np-out" hidden></button>
           <button class="icon-btn small np-share" id="np-share" title="Share" data-icon="share"></button>
           <button class="icon-btn small toggle" id="btn-eq" title="Equalizer" data-icon="eq"><span class="lbl">Equalizer</span></button>
           <button class="icon-btn small toggle" id="btn-lyrics" title="Lyrics (L)" data-icon="lyrics"><span class="lbl">Lyrics</span></button>
-          <button class="icon-btn small toggle" id="btn-now" title="Now playing view" data-icon="nowPlaying"></button>
           <button class="icon-btn small toggle" id="btn-queue" title="Queue" data-icon="queue"><span class="lbl">Queue</span></button>
-          <button class="icon-btn small" id="btn-mini" title="Mini player" data-icon="miniPlayer"></button>
-          <button class="icon-btn small" id="btn-mute" title="Mute"></button>
-          <input type="range" class="slider volume" id="volume" min="0" max="100" step="1" aria-label="Volume" />
         </div>
         </div>
-        <!-- Phones: below the full-screen player, the song's lyrics and its artist. -->
+        <!-- Below the full-screen player, the song's lyrics and its artist. -->
         <div class="np-info" id="np-info">
           <section class="np-card np-lyrics" id="np-lyrics" hidden>
             <h3>Lyrics</h3>
@@ -130,7 +98,7 @@
         </div>
       </footer>
 
-      <!-- Phones only: the sidebar's places as tabs along the bottom. -->
+      <!-- The app's places as tabs along the bottom. -->
       <nav class="tabbar">
         <button class="nav-item tab" data-view="home" data-icon="home">Home</button>
         <button class="nav-item tab" data-view="search" data-icon="search">Search</button>

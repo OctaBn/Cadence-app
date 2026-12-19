@@ -1,6 +1,6 @@
-//! Scanning music folders into the SQLite library. Phones have no folders to
-//! add: music files the user picks are copied into Cadence's own `music`
-//! folder (`import`), which is a library folder like any other.
+//! Your own music files: the ones the user picks are copied into Cadence's
+//! own `music` folder (`import`), which is then scanned into the SQLite
+//! library.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use crate::db;
 const AUDIO_EXTS: &[&str] = &["mp3", "flac", "wav", "ogg", "opus", "m4a", "aac", "webm"];
 /// Files are written in batches so other writes are never blocked for long.
 const BATCH: usize = 200;
-/// Phones: the folder in the app's data that holds imported music files.
+/// The folder in the app's data that holds imported music files.
 pub const IMPORT_DIR: &str = "music";
 
 pub fn mime_for(path: &str) -> &'static str {
@@ -267,7 +267,7 @@ fn import_target(dir: &Path, name: &str, size: i64) -> Option<PathBuf> {
     })?
 }
 
-/// Phones: lets the user pick music files (or a folder of them), copies them
+/// Lets the user pick music files (or a folder of them), copies them
 /// into the import folder and adds them to the library. `None` when nothing
 /// was picked. Blocks until the user is done picking and copying ends.
 #[cfg(target_os = "android")]

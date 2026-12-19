@@ -39,6 +39,8 @@ class MediaArgs {
     var duration: Double? = null
     var position: Double = 0.0
     var playing: Boolean = false
+    /** Playback speed: 1, or a podcast's chosen speed. */
+    var rate: Double = 1.0
 }
 
 /**
@@ -126,20 +128,24 @@ object Playback {
         )
     }
 
-    fun update(context: Context, args: MediaArgs) {
+    fun update(context: Context, args: MediaArgs) = update(context, args, coverLoaded = false)
+
+    private fun update(context: Context, args: MediaArgs, coverLoaded: Boolean) {
         val app = context.applicationContext
+        val before = state
         state = args
         if (!args.active) return stop(app)
         val s = ensureSession(app)
+        val showing = s.isActive
         s.isActive = true
         if (args.art != artUrl) loadArt(app, args.art)
-        val meta = MediaMetadataCompat.Builder()
-            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, args.title)
-            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, args.artist)
-            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, args.album ?: "")
-            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, ((args.duration ?: 0.0) * 1000).toLong())
-        if (args.art == artUrl) art?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
-        s.setMetadata(meta.build())
+        // A seek, the position put right or a new speed change only where the
+        // song is: the cover, notification, service and widget stay as they
+        // are (unless the controls were put away, [rest]).
+        val sameSong = before.active && before.title == args.title && before.artist == args.artist &&
+            before.album == args.album && before.art == args.art && before.duration == args.duration
+        val moved = showing && sameSong && !coverLoaded && before.playing == args.playing
+        if (!sameSong || coverLoaded) setMetadata(s, args)
         s.setPlaybackState(
             PlaybackStateCompat.Builder()
                 .setActions(
@@ -152,13 +158,24 @@ object Playback {
                 .setState(
                     if (args.playing) PlaybackStateCompat.STATE_PLAYING else PlaybackStateCompat.STATE_PAUSED,
                     (args.position * 1000).toLong(),
-                    if (args.playing) 1f else 0f,
+                    if (args.playing) args.rate.toFloat() else 0f,
                 )
                 .build(),
         )
+        if (moved) return
         watchNoisy(app)
         refresh(app)
         CadenceWidget.update(app)
+    }
+
+    private fun setMetadata(s: MediaSessionCompat, args: MediaArgs) {
+        val meta = MediaMetadataCompat.Builder()
+            .putString(MediaMetadataCompat.METADATA_KEY_TITLE, args.title)
+            .putString(MediaMetadataCompat.METADATA_KEY_ARTIST, args.artist)
+            .putString(MediaMetadataCompat.METADATA_KEY_ALBUM, args.album ?: "")
+            .putLong(MediaMetadataCompat.METADATA_KEY_DURATION, ((args.duration ?: 0.0) * 1000).toLong())
+        if (args.art == artUrl) art?.let { meta.putBitmap(MediaMetadataCompat.METADATA_KEY_ALBUM_ART, it) }
+        s.setMetadata(meta.build())
     }
 
     /** The playing song's cover, once it has loaded. */
@@ -271,7 +288,7 @@ object Playback {
                 // Only if the song hasn't changed in the meantime.
                 if (bitmap != null && artUrl == url) {
                     art = Bitmap.createScaledBitmap(bitmap, 512, 512 * bitmap.height / bitmap.width.coerceAtLeast(1), true)
-                    update(context, state)
+                    update(context, state, coverLoaded = true)
                 }
             }
         }

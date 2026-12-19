@@ -1,10 +1,8 @@
 //! App updates. New versions are published in the releases of the public
 //! Cadence-app repository on GitHub (Cadence-releases until 1.0.0), with an
-//! APK for phones and a setup program for Windows (since 1.1.0). The app
-//! compares the latest release with its own version and, when asked,
-//! downloads its file. Phones hand the APK to Android's installer, which only
-//! puts it over the installed app when it is signed with the same key; the
-//! desktop runs the setup program, which replaces Cadence and starts it again.
+//! APK. The app compares the latest release with its own version and, when
+//! asked, downloads the APK and hands it to Android's installer, which only
+//! puts it over the installed app when it is signed with the same key.
 
 use std::path::{Path, PathBuf};
 
@@ -17,11 +15,12 @@ use tokio::io::AsyncWriteExt;
 
 const REPO: &str = "octavianbanarizatic-hub/Cadence-app";
 
-/// How this platform's file in a release ends.
-#[cfg(not(desktop))]
+/// The names the repository's GitHub account has had. GitHub forwards the old
+/// one, but its download links name the account as it is now.
+const OWNERS: [&str; 2] = ["octavianbanarizatic-hub", "OctaBn"];
+
+/// How the app's file in a release ends.
 const ASSET: &str = ".apk";
-#[cfg(desktop)]
-const ASSET: &str = "-setup.exe";
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -68,7 +67,7 @@ fn parse_release(json: &Value, asset: &str) -> Option<Release> {
         .find(|a| a["name"].as_str().is_some_and(|n| n.ends_with(asset)))?;
     let url = asset["browser_download_url"].as_str()?.to_string();
     // Only ever download from the release repository itself.
-    if !url.starts_with(&format!("https://github.com/{REPO}/releases/download/")) {
+    if !from_release_repo(&url) {
         return None;
     }
     Some(Release {
@@ -77,6 +76,15 @@ fn parse_release(json: &Value, asset: &str) -> Option<Release> {
         url,
         size: asset["size"].as_u64().unwrap_or(0),
         sha256: asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_lowercase),
+    })
+}
+
+/// Whether `url` is a file of the release repository's releases (GitHub's
+/// names ignore case).
+fn from_release_repo(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    OWNERS.iter().any(|owner| {
+        url.starts_with(&format!("https://github.com/{}/cadence-app/releases/download/", owner.to_ascii_lowercase()))
     })
 }
 
@@ -188,7 +196,17 @@ mod tests {
     }
 
     #[test]
-    fn each_platform_takes_its_own_file() {
+    fn takes_links_under_the_accounts_new_name() {
+        let ok = |url: &str| from_release_repo(url);
+        assert!(ok("https://github.com/OctaBn/Cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
+        assert!(ok("https://github.com/octavianbanarizatic-hub/Cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
+        assert!(!ok("https://github.com/OctaBn/Other/releases/download/v1/a.apk"));
+        assert!(!ok("https://github.com/someone/Cadence-app/releases/download/v1/a.apk"));
+        assert!(!ok("https://github.com.evil.example/OctaBn/Cadence-app/releases/download/v1/a.apk"));
+    }
+
+    #[test]
+    fn takes_the_apk() {
         let base = format!("https://github.com/{REPO}/releases/download/v1.1.0");
         let json = json!({
             "tag_name": "v1.1.0",
@@ -197,10 +215,7 @@ mod tests {
                 { "name": "Cadence-1.1.0.apk", "browser_download_url": format!("{base}/Cadence-1.1.0.apk"), "size": 40 }
             ]
         });
+        // Releases 1.1.0 and 1.1.1 also had a Windows setup program.
         assert_eq!(parse_release(&json, ".apk").unwrap().size, 40);
-        assert_eq!(parse_release(&json, "-setup.exe").unwrap().size, 3);
-        // 1.0.x releases had no setup program: the desktop finds no update there.
-        let phone_only = json!({ "tag_name": "v1.0.1", "assets": [{ "name": "Cadence-1.0.1.apk", "browser_download_url": format!("{base}/x.apk") }] });
-        assert_eq!(parse_release(&phone_only, "-setup.exe"), None);
     }
 }

@@ -1,3 +1,7 @@
+// Cadence runs on Android. The computer builds it only for its tests and
+// checks, and there the code only the phone calls looks unused.
+#![cfg_attr(not(target_os = "android"), allow(dead_code))]
+
 mod backup;
 mod commands;
 mod db;
@@ -6,10 +10,6 @@ mod importer;
 mod library;
 mod lyrics;
 mod media;
-#[cfg(desktop)]
-mod mini;
-#[cfg(desktop)]
-mod winicon;
 mod podcasts;
 mod share;
 mod updater;
@@ -87,47 +87,16 @@ impl AppState {
 
 pub type CmdResult<T> = Result<T, String>;
 
+/// What the computer's build of a phone-only command answers. Cadence runs
+/// on Android; the computer builds it only for its tests and checks.
+pub const PHONE_ONLY: &str = "Only on phones.";
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
-    #[cfg(desktop)]
-    let builder = {
-        use tauri_plugin_window_state::StateFlags;
-        builder
-            // Must come first: a second launch focuses the running window instead.
-            .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-                // Also leaves the mini player: launching the app means the full window.
-                let _ = mini::close(app);
-            }))
-            .plugin(
-                tauri_plugin_window_state::Builder::default()
-                    // The main window is hidden while the mini player is up; it
-                    // must never come back hidden on the next launch.
-                    .with_state_flags(StateFlags::all() - StateFlags::VISIBLE)
-                    .skip_initial_state(mini::LABEL)
-                    .build(),
-            )
-            .on_window_event(|window, event| {
-                use tauri::WindowEvent;
-                // Icons are loaded for one DPI; reload them on another monitor.
-                if let WindowEvent::ScaleFactorChanged { .. } = event {
-                    if let Some(w) = window.app_handle().get_webview_window(window.label()) {
-                        winicon::apply(&w);
-                    }
-                }
-                // However the mini player goes away (Alt+F4, the taskbar), the
-                // main window must come back, or the app would be invisible.
-                if let WindowEvent::Destroyed = event {
-                    if window.label() == mini::LABEL {
-                        let _ = mini::show_main(window.app_handle());
-                    }
-                }
-            })
-    };
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_cadence_android::init());
     builder
-        .plugin(tauri_plugin_dialog::init())
         .register_asynchronous_uri_scheme_protocol("media", |ctx, request, responder| {
             media::handle(ctx.app_handle().clone(), request, responder);
         })
@@ -149,9 +118,6 @@ pub fn run() {
                 db: Mutex::new(conn),
                 db_path,
                 http,
-                #[cfg(desktop)]
-                ytdlp: ytdlp::YtDlp::new(data_dir.join("bin")),
-                #[cfg(target_os = "android")]
                 ytdlp: ytdlp::YtDlp::new(app.handle().clone(), data_dir.join("bin")),
                 streams: media::StreamCache::default(),
                 prefetch_slots: tokio::sync::Semaphore::new(2),
@@ -167,11 +133,6 @@ pub fn run() {
                 state.image_cache.trim(&keep);
             });
             tauri::async_runtime::spawn(downloads::Downloads::run(app.handle().clone()));
-
-            #[cfg(desktop)]
-            if let Some(window) = app.get_webview_window("main") {
-                winicon::apply(&window);
-            }
 
             // Keep the managed yt-dlp current; YouTube breaks old releases.
             let handle = app.handle().clone();
@@ -198,11 +159,8 @@ pub fn run() {
             commands::ytdlp_status,
             commands::ytdlp_install,
             commands::ytdlp_update,
-            commands::library_folders,
-            commands::library_add_folder,
-            commands::library_remove_folder,
-            commands::library_rescan,
             commands::library_tracks,
+            commands::library_count,
             commands::music_import,
             commands::music_remove,
             commands::liked_list,
@@ -213,7 +171,6 @@ pub fn run() {
             commands::listening_stats,
             commands::played_ids,
             commands::lyrics,
-            commands::mini_player,
             commands::media_state,
             commands::nav_bar_height,
             commands::app_update_check,
@@ -229,9 +186,7 @@ pub fn run() {
             commands::audio_output,
             commands::audio_output_pick,
             commands::share_image,
-            commands::share_link,
             commands::open_link,
-            commands::image_save,
             commands::artist,
             commands::explore,
             commands::mood,
@@ -242,12 +197,10 @@ pub fn run() {
             commands::playlist_rename,
             commands::playlist_delete,
             commands::playlist_cover_pick,
-            commands::playlist_cover_set,
             commands::playlist_cover_clear,
             commands::playlist_add,
             commands::playlist_set_tracks,
             commands::playlist_import,
-            commands::backup_create,
             commands::backup_to_folder,
             commands::backup_pick,
             commands::releases_watch,

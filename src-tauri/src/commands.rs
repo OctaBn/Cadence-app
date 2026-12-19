@@ -1,3 +1,6 @@
+//! The commands the page calls. Cadence runs on Android; the arms for other
+//! systems only let the computer build the code for its tests and checks.
+
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -106,71 +109,23 @@ pub async fn ytdlp_update(state: State<'_, AppState>) -> CmdResult<ytdlp::Status
     Ok(state.ytdlp.status().await)
 }
 
-fn spawn_scan(app: AppHandle, folders: Vec<String>) {
-    tauri::async_runtime::spawn_blocking(move || {
-        let db_path = app.state::<AppState>().db_path.clone();
-        if let Err(e) = library::scan(&app, &db_path, &folders) {
-            eprintln!("library scan failed: {e}");
-            let _ = app.emit("library-scan-error", e);
-        }
-    });
-}
-
 #[tauri::command]
-pub fn library_folders(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
-    db::folders(&state.db.lock().unwrap()).map_err(db_err)
-}
-
-#[tauri::command]
-pub fn library_add_folder(
-    app: AppHandle,
-    state: State<'_, AppState>,
-    path: String,
-) -> CmdResult<Vec<String>> {
-    if !std::path::Path::new(&path).is_dir() {
-        return Err("That folder doesn't exist.".into());
-    }
-    let folders = {
-        let conn = state.db.lock().unwrap();
-        // A track belongs to one folder, so library folders must not nest.
-        for existing in db::folders(&conn).map_err(db_err)? {
-            if library::contains(&existing, &path) {
-                return Err(format!("That folder is already in your library (inside {existing})."));
-            }
-            if library::contains(&path, &existing) {
-                return Err(format!(
-                    "That folder contains {existing}, which is already in your library. Remove it first."
-                ));
-            }
-        }
-        db::add_folder(&conn, &path).map_err(db_err)?;
-        db::folders(&conn).map_err(db_err)?
-    };
-    spawn_scan(app, vec![path]);
-    Ok(folders)
-}
-
-#[tauri::command]
-pub fn library_remove_folder(state: State<'_, AppState>, path: String) -> CmdResult<Vec<String>> {
+pub fn library_tracks(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> CmdResult<Vec<Track>> {
     let conn = state.db.lock().unwrap();
-    db::remove_folder(&conn, &path).map_err(db_err)?;
-    db::folders(&conn).map_err(db_err)
+    match (query.as_deref(), limit) {
+        (Some(q), Some(limit)) => db::search_tracks(&conn, q, limit),
+        _ => db::tracks(&conn, query.as_deref()),
+    }
+    .map_err(db_err)
 }
 
+/// How many songs the library has, without sending them all.
 #[tauri::command]
-pub fn library_rescan(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
-    let folders = db::folders(&state.db.lock().unwrap()).map_err(db_err)?;
-    spawn_scan(app, folders);
-    Ok(())
+pub fn library_count(state: State<'_, AppState>) -> CmdResult<i64> {
+    db::track_count(&state.db.lock().unwrap()).map_err(db_err)
 }
 
-#[tauri::command]
-pub fn library_tracks(state: State<'_, AppState>, query: Option<String>) -> CmdResult<Vec<Track>> {
-    db::tracks(&state.db.lock().unwrap(), query.as_deref()).map_err(db_err)
-}
-
-/// Phones: picks music files (or a folder of them) and imports them into
-/// the library. `None` when nothing was picked.
+/// Picks music files (or a folder of them) and imports them into the library. `None` when nothing was picked.
 #[tauri::command]
 pub async fn music_import(app: AppHandle, folder: bool) -> CmdResult<Option<library::Imported>> {
     #[cfg(target_os = "android")]
@@ -179,14 +134,14 @@ pub async fn music_import(app: AppHandle, folder: bool) -> CmdResult<Option<libr
             .await
             .map_err(|e| e.to_string())?
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, folder);
-        Err("Add a folder in Library instead.".into())
+        Err(crate::PHONE_ONLY.into())
     }
 }
 
-/// Phones: deletes an imported song, Cadence's copy included.
+/// Deletes an imported song, Cadence's copy included.
 #[tauri::command]
 pub fn music_remove(app: AppHandle, state: State<'_, AppState>, id: i64) -> CmdResult<()> {
     let dir = app.path().app_data_dir().map_err(|e| e.to_string())?.join(library::IMPORT_DIR);
@@ -265,28 +220,10 @@ pub fn played_ids(state: State<'_, AppState>) -> CmdResult<Vec<String>> {
     db::played_ids(&state.db.lock().unwrap()).map_err(db_err)
 }
 
-/// Switches between the mini player and the main window. Async on purpose:
-/// creating a window from a sync command deadlocks on Windows.
-#[tauri::command]
-pub async fn mini_player(app: AppHandle, open: bool) -> CmdResult<()> {
-    #[cfg(desktop)]
-    {
-        use crate::mini;
-        let result = if open { mini::open(&app) } else { mini::close(&app) };
-        result.map_err(|e| e.to_string())
-    }
-    // Phones have no mini player; the lock screen controls stand in for it.
-    #[cfg(mobile)]
-    {
-        let _ = (app, open);
-        Err("The mini player is only on desktop.".into())
-    }
-}
-
 /// What the phone's lock screen and notification show.
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
-#[cfg_attr(desktop, allow(dead_code))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
 pub struct MediaState {
     active: bool,
     title: String,
@@ -297,10 +234,10 @@ pub struct MediaState {
     duration: Option<f64>,
     position: f64,
     playing: bool,
+    /// Playback speed: 1, or a podcast's chosen speed.
+    rate: f64,
 }
 
-/// Android only. Desktop web views show their own media controls from the
-/// page's `navigator.mediaSession`.
 #[tauri::command]
 pub async fn media_state(app: AppHandle, state: MediaState) -> CmdResult<()> {
     #[cfg(target_os = "android")]
@@ -314,14 +251,14 @@ pub async fn media_state(app: AppHandle, state: MediaState) -> CmdResult<()> {
         }
         app.cadence_android().media(&state)
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, state);
         Ok(())
     }
 }
 
-/// Phones: the navigation bar's height in CSS pixels; the page draws behind
+/// The navigation bar's height in CSS pixels; the page draws behind
 /// it. Later changes reach the page as `window.__cadenceInsets(height)`.
 #[tauri::command]
 pub fn nav_bar_height(app: AppHandle) -> CmdResult<f64> {
@@ -330,28 +267,23 @@ pub fn nav_bar_height(app: AppHandle) -> CmdResult<f64> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().nav_bar_height()
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(0.0)
     }
 }
 
-/// Whether a newer Cadence is out. Only phones and Windows have updates.
+/// Whether a newer Cadence is out.
 #[tauri::command]
 pub async fn app_update_check(app: AppHandle, state: State<'_, AppState>) -> CmdResult<updater::Check> {
     let current = app.package_info().version.to_string();
-    if cfg!(all(desktop, not(windows))) {
-        return Ok(updater::Check { current, update: None });
-    }
     updater::check(&state.http, &current).await
 }
 
-/// Downloads the newest version. Phones open Android's installer, and
-/// resolve to false when Android first wants permission to install apps
-/// from Cadence (its settings screen is open then). Windows runs the setup
-/// program in passive mode: it shows only its progress, closes Cadence,
-/// installs over it and starts it again (/R).
+/// Downloads the newest version and opens Android's installer. Resolves to
+/// false when Android first wants permission to install apps from Cadence
+/// (its settings screen is open then).
 #[tauri::command]
 pub async fn app_update_install(app: AppHandle, state: State<'_, AppState>) -> CmdResult<bool> {
     #[cfg(target_os = "android")]
@@ -368,30 +300,10 @@ pub async fn app_update_install(app: AppHandle, state: State<'_, AppState>) -> C
             .await
             .map_err(|e| e.to_string())?
     }
-    #[cfg(windows)]
-    {
-        let current = app.package_info().version.to_string();
-        let release = updater::check(&state.http, &current)
-            .await?
-            .update
-            .ok_or("Cadence is up to date.")?;
-        let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("updates");
-        let setup = updater::download(&app, &state.http, &release, &dir).await?;
-        std::process::Command::new(&setup)
-            .args(["/P", "/R", "/UPDATE"])
-            .spawn()
-            .map_err(|e| format!("Couldn't start the installer: {e}"))?;
-        // The page shows "Installing" first; the installer would close Cadence anyway.
-        tauri::async_runtime::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
-            app.exit(0);
-        });
-        Ok(true)
-    }
-    #[cfg(all(desktop, not(windows)))]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, state);
-        Err("Updates are only for Windows and phones.".into())
+        Err(crate::PHONE_ONLY.into())
     }
 }
 
@@ -432,7 +344,7 @@ pub async fn songs(state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<Ve
     ytmusic::songs(&state.http, &ids).await
 }
 
-/// Phones: opens Android's share sheet with a link to `item`.
+/// Opens Android's share sheet with a link to `item`.
 #[tauri::command]
 pub fn share(app: AppHandle, item: share::Shared) -> CmdResult<()> {
     if !item.valid() {
@@ -443,14 +355,14 @@ pub fn share(app: AppHandle, item: share::Shared) -> CmdResult<()> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().share(&share::message(&item))
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err("Sharing is only on phones.".into())
+        Err(crate::PHONE_ONLY.into())
     }
 }
 
-/// Phones: shares a picture the page drew (a lyrics card, as JPEG bytes)
+/// Shares a picture the page drew (a lyrics card, as JPEG bytes)
 /// through Android's share sheet. The bytes come as a list: Android's bridge
 /// to the page has no raw bodies.
 #[tauri::command]
@@ -468,20 +380,11 @@ pub fn share_image(app: AppHandle, jpeg: Vec<u8>) -> CmdResult<()> {
         std::fs::write(&path, jpeg).map_err(|e| e.to_string())?;
         app.cadence_android().share_image(&path.to_string_lossy())
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, jpeg);
-        Err("Sharing is only on phones.".into())
+        Err(crate::PHONE_ONLY.into())
     }
-}
-
-/// The link to `item`. The desktop copies it; phones open the share sheet (`share`).
-#[tauri::command]
-pub fn share_link(item: share::Shared) -> CmdResult<String> {
-    if !item.valid() {
-        return Err("That can't be shared.".into());
-    }
-    Ok(share::link(&item))
 }
 
 /// What a link pasted into Search opens: a Cadence link, or a YouTube or
@@ -492,24 +395,8 @@ pub fn open_link(text: String) -> Option<share::Shared> {
     share::parse(text).or_else(|| share::parse_youtube(text))
 }
 
-/// The desktop: saves a picture the page drew (a lyrics card) where the user
-/// chose in the save dialog.
-#[tauri::command]
-pub async fn image_save(path: String, jpeg: Vec<u8>) -> CmdResult<()> {
-    let path = std::path::PathBuf::from(path);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or_default().to_ascii_lowercase();
-    if !is_jpeg(&jpeg) || !matches!(ext.as_str(), "jpg" | "jpeg") {
-        return Err("The picture can only be saved as a .jpg file.".into());
-    }
-    std::fs::write(&path, jpeg).map_err(|e| e.to_string())
-}
-
-fn is_jpeg(bytes: &[u8]) -> bool {
-    bytes.starts_with(&[0xFF, 0xD8, 0xFF])
-}
-
-/// Phones: whether the connection is Wi-Fi (or another that isn't metered);
-/// automatic downloads wait for one. The desktop is always fine.
+/// Whether the connection is Wi-Fi (or another that isn't metered);
+/// automatic downloads wait for one.
 #[tauri::command]
 pub fn unmetered_network(app: AppHandle) -> CmdResult<bool> {
     #[cfg(target_os = "android")]
@@ -517,7 +404,7 @@ pub fn unmetered_network(app: AppHandle) -> CmdResult<bool> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().unmetered()
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(true)
@@ -526,12 +413,11 @@ pub fn unmetered_network(app: AppHandle) -> CmdResult<bool> {
 
 #[cfg(target_os = "android")]
 type AudioOutput = tauri_plugin_cadence_android::AudioOutput;
-#[cfg(desktop)]
+#[cfg(not(target_os = "android"))]
 type AudioOutput = ();
 
-/// Phones: where the music plays (this phone, Bluetooth, headphones…), shown
-/// under the song. Later changes reach the page as `window.__cadenceOutput`.
-/// Nothing on desktop.
+/// Where the music plays (this phone, Bluetooth, headphones…), shown under
+/// the song. Later changes reach the page as `window.__cadenceOutput`.
 #[tauri::command]
 pub fn audio_output(app: AppHandle) -> CmdResult<Option<AudioOutput>> {
     #[cfg(target_os = "android")]
@@ -539,14 +425,14 @@ pub fn audio_output(app: AppHandle) -> CmdResult<Option<AudioOutput>> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().audio_output().map(Some)
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(None)
     }
 }
 
-/// Phones: opens Android's panel for picking where the music plays.
+/// Opens Android's panel for picking where the music plays.
 #[tauri::command]
 pub fn audio_output_pick(app: AppHandle) -> CmdResult<()> {
     #[cfg(target_os = "android")]
@@ -554,14 +440,14 @@ pub fn audio_output_pick(app: AppHandle) -> CmdResult<()> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().pick_audio_output()
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(())
     }
 }
 
-/// Phones: what the link that opened the app (or was shared to it) opens,
+/// What the link that opened the app (or was shared to it) opens,
 /// once: a Cadence link, or a YouTube or YouTube Music one. Anything else
 /// shared to Cadence is an error the page shows.
 #[tauri::command]
@@ -577,7 +463,7 @@ pub fn shared_link(app: AppHandle) -> CmdResult<Option<share::Opened>> {
             .map(|item| Some(share::Opened { item, quiet: share::quiet(&link) }))
             .ok_or_else(|| "Cadence opens YouTube, YouTube Music and Cadence links. That one isn't one of them.".into())
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(None)
@@ -654,8 +540,8 @@ pub fn playlist_get(state: State<'_, AppState>, id: i64) -> CmdResult<db::Playli
     Ok(list)
 }
 
-/// Phones: lets the user pick a photo as a playlist's cover (cropped square
-/// by Android). False when they picked none.
+/// Lets the user pick a photo as a playlist's cover (cropped square by
+/// Android). False when they picked none.
 #[tauri::command]
 pub async fn playlist_cover_pick(app: AppHandle, id: i64) -> CmdResult<bool> {
     #[cfg(target_os = "android")]
@@ -674,22 +560,11 @@ pub async fn playlist_cover_pick(app: AppHandle, id: i64) -> CmdResult<bool> {
         use_cover(&state, id, &name)?;
         Ok(true)
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, id);
-        Err("Covers are picked on phones.".into())
+        Err(crate::PHONE_ONLY.into())
     }
-}
-
-/// The desktop: a playlist's cover from a photo the page cut square (JPEG bytes).
-#[tauri::command]
-pub async fn playlist_cover_set(state: State<'_, AppState>, id: i64, jpeg: Vec<u8>) -> CmdResult<()> {
-    if !is_jpeg(&jpeg) {
-        return Err("That picture can't be used.".into());
-    }
-    let (name, path) = new_cover(&state, id)?;
-    std::fs::write(&path, jpeg).map_err(|e| e.to_string())?;
-    use_cover(&state, id, &name)
 }
 
 /// A file for a playlist's new cover. A new name each time, so the page never
@@ -772,18 +647,12 @@ pub async fn playlist_import(app: AppHandle, state: State<'_, AppState>, link: S
     importer::import(&app, &state, &link).await
 }
 
-/// Saves a backup to `path`; `settings` is the page's settings as JSON.
-#[tauri::command]
-pub async fn backup_create(state: State<'_, AppState>, path: String, settings: String) -> CmdResult<backup::Summary> {
-    backup::create(&state.db.lock().unwrap(), std::path::Path::new(&path), &settings)
-}
-
 /// Automatic backups kept in the backups folder; older ones are deleted.
 const AUTO_BACKUPS_KEPT: u32 = 4;
 
-/// Saves a backup named `name` where people find it: on phones in Downloads
-/// → Cadence backups, on the desktop in Documents → Cadence backups. With
-/// `auto`, only the newest few automatic backups stay. Returns the folder.
+/// Saves a backup named `name` where people find it: Downloads → Cadence
+/// backups (`settings` is the page's settings as JSON). With `auto`, only
+/// the newest few automatic backups stay. Returns the folder.
 #[tauri::command]
 pub async fn backup_to_folder(app: AppHandle, state: State<'_, AppState>, settings: String, name: String, auto: bool) -> CmdResult<String> {
     let plain = name.ends_with(".cadence-backup") && name.chars().all(|c| c.is_ascii_alphanumeric() || " ._-".contains(c));
@@ -807,19 +676,14 @@ pub async fn backup_to_folder(app: AppHandle, state: State<'_, AppState>, settin
         let _ = std::fs::remove_file(&tmp);
         place
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
-        let dir = app.path().document_dir().map_err(|e| e.to_string())?.join("Cadence backups");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        backup::create(&state.db.lock().unwrap(), &dir.join(&name), &settings)?;
-        if keep > 0 {
-            backup::prune_auto(&dir, keep as usize);
-        }
-        Ok(dir.to_string_lossy().into_owned())
+        let _ = (app, state, settings, name, keep);
+        Err(crate::PHONE_ONLY.into())
     }
 }
 
-/// Phones: lets the user pick a backup file and copies it where Rust can read
+/// Lets the user pick a backup file and copies it where Rust can read
 /// it, for `backup_peek` and `backup_restore`. None when they picked none.
 #[tauri::command]
 pub async fn backup_pick(app: AppHandle) -> CmdResult<Option<String>> {
@@ -835,14 +699,14 @@ pub async fn backup_pick(app: AppHandle) -> CmdResult<Option<String>> {
             .map_err(|e| e.to_string())??;
         Ok(picked.then_some(path))
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
-        Err("Backups are picked in the file dialog on the desktop.".into())
+        Err(crate::PHONE_ONLY.into())
     }
 }
 
-/// Phones: who to check for new releases in the background (the page's JSON:
+/// Who to check for new releases in the background (the page's JSON:
 /// followed artists and podcasts), or with `on` false, stop checking.
 #[tauri::command]
 pub fn releases_watch(app: AppHandle, json: String, on: bool) -> CmdResult<()> {
@@ -851,15 +715,15 @@ pub fn releases_watch(app: AppHandle, json: String, on: bool) -> CmdResult<()> {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
         app.cadence_android().watch_releases(&json, on)
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = (app, json, on);
         Ok(())
     }
 }
 
-/// Phones: whether Cadence may show notifications; Android 13 and newer ask
-/// the first time. The desktop has no release notifications.
+/// Whether Cadence may show notifications; Android 13 and newer ask the
+/// first time.
 #[tauri::command]
 pub async fn notifications_allow(app: AppHandle) -> CmdResult<bool> {
     #[cfg(target_os = "android")]
@@ -869,7 +733,7 @@ pub async fn notifications_allow(app: AppHandle) -> CmdResult<bool> {
             .await
             .map_err(|e| e.to_string())?
     }
-    #[cfg(desktop)]
+    #[cfg(not(target_os = "android"))]
     {
         let _ = app;
         Ok(false)

@@ -11,7 +11,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncSeekExt, AsyncWriteExt};
 use tokio::sync::Notify;
 
 use crate::media::{self, Chunk};
@@ -279,8 +279,9 @@ impl Downloads {
         };
         let file = format!("{name}.{}", extension(mime));
         let path = self.dir.join(&file);
-        tokio::fs::rename(&part, &path).await.map_err(|e| Some(e.to_string()))?;
-        db::add_download(&state.db.lock().unwrap(), track, &file, size).map_err(|e| Some(e.to_string()))?;
+        place(&part, &path, || db::add_download(&state.db.lock().unwrap(), track, &file, size).map_err(|e| e.to_string()))
+            .await
+            .map_err(Some)?;
         Ok(Saved { track: track.clone(), path, size })
     }
 
@@ -302,24 +303,11 @@ impl Downloads {
                 return Err(None);
             }
             let chunk = media::fetch_youtube(state, id, quality, pos, None).await.map_err(|(_, e)| Some(e))?;
-            let total = match chunk {
-                Chunk::Partial { mime: m, body, total } => {
-                    if body.is_empty() {
-                        return Err(Some("YouTube sent an empty response.".into()));
-                    }
-                    mime = m;
-                    file.write_all(&body).await.map_err(io)?;
-                    pos += body.len() as u64;
-                    total
-                }
-                Chunk::Whole { mime: m, body } => {
-                    mime = m;
-                    file.write_all(&body).await.map_err(io)?;
-                    pos = body.len() as u64;
-                    pos
-                }
-                Chunk::PastEnd { total } => total,
-            };
+            if matches!(&chunk, Chunk::Partial { body, .. } if body.is_empty()) {
+                return Err(Some("YouTube sent an empty response.".into()));
+            }
+            let (total, m) = append(&mut file, &mut pos, chunk).await.map_err(io)?;
+            mime = m.unwrap_or(mime);
             self.progress(app, pos, Some(total));
             if pos >= total {
                 break;
@@ -377,6 +365,43 @@ impl Downloads {
         file.flush().await.map_err(io)?;
         Ok((pos, mime))
     }
+}
+
+/// Writes one of YouTube's answers into the file being saved, which holds
+/// `pos` bytes so far. Returns the song's full size and the answer's type.
+async fn append(file: &mut tokio::fs::File, pos: &mut u64, chunk: Chunk) -> std::io::Result<(u64, Option<&'static str>)> {
+    match chunk {
+        Chunk::Partial { mime, body, total } => {
+            file.write_all(&body).await?;
+            *pos += body.len() as u64;
+            Ok((total, Some(mime)))
+        }
+        // The whole file instead of the piece asked for: it replaces what
+        // was saved so far rather than following it.
+        Chunk::Whole { mime, body } => {
+            if *pos > 0 {
+                file.set_len(0).await?;
+                file.seek(std::io::SeekFrom::Start(0)).await?;
+            }
+            file.write_all(&body).await?;
+            *pos = body.len() as u64;
+            Ok((*pos, Some(mime)))
+        }
+        Chunk::PastEnd { total } => Ok((total, None)),
+    }
+}
+
+/// Moves a finished download from its `.part` file into place, then
+/// records it. When either fails the file goes, so a song is never on disk
+/// without being listed, nor listed without its file.
+async fn place(part: &Path, path: &Path, record: impl FnOnce() -> Result<(), String>) -> Result<(), String> {
+    if let Err(e) = tokio::fs::rename(part, path).await {
+        let _ = tokio::fs::remove_file(part).await;
+        return Err(format!("Couldn't save the file: {e}"));
+    }
+    record().inspect_err(|_| {
+        let _ = std::fs::remove_file(path);
+    })
 }
 
 /// The cover and lyrics, so a downloaded song is complete offline. Runs
@@ -439,6 +464,100 @@ mod tests {
         assert!(!dir.join("ccccccccccc.part").exists());
         assert_eq!(downloads.list().len(), 1);
         assert_eq!(downloads.covers().len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadence-dl-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// Saves YouTube's answers one after another, as a download does.
+    fn saved(dir: &Path, answers: Vec<Chunk>) -> (Vec<u8>, u64, Vec<u64>) {
+        let part = dir.join("song.part");
+        tauri::async_runtime::block_on(async {
+            let mut file = tokio::fs::File::create(&part).await.unwrap();
+            let (mut pos, mut totals) = (0, Vec::new());
+            for chunk in answers {
+                totals.push(append(&mut file, &mut pos, chunk).await.unwrap().0);
+            }
+            file.flush().await.unwrap();
+            drop(file);
+            (std::fs::read(&part).unwrap(), pos, totals)
+        })
+    }
+
+    #[test]
+    fn pieces_add_up_to_the_song() {
+        let dir = temp("pieces");
+        let song: Vec<u8> = (0..=255).collect();
+        let (bytes, pos, totals) = saved(
+            &dir,
+            vec![
+                Chunk::Partial { mime: "audio/mp4", body: song[..100].to_vec(), total: 256 },
+                Chunk::Partial { mime: "audio/mp4", body: song[100..].to_vec(), total: 256 },
+            ],
+        );
+        assert_eq!(bytes, song);
+        assert_eq!((pos, totals), (256, vec![256, 256]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_whole_file_after_a_piece_replaces_it() {
+        let dir = temp("whole");
+        let song: Vec<u8> = (0..=255).collect();
+        let (bytes, pos, _) = saved(
+            &dir,
+            vec![
+                Chunk::Partial { mime: "audio/mp4", body: song[..100].to_vec(), total: 256 },
+                Chunk::Whole { mime: "audio/mp4", body: song.clone() },
+            ],
+        );
+        assert_eq!(bytes, song, "the piece must not stay in front of the whole file");
+        assert_eq!(pos, 256);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn past_the_end_adds_nothing() {
+        let dir = temp("past");
+        let (bytes, pos, totals) = saved(&dir, vec![Chunk::Partial { mime: "audio/webm", body: vec![1, 2], total: 2 }, Chunk::PastEnd { total: 2 }]);
+        assert_eq!((bytes, pos, totals), (vec![1, 2], 2, vec![2, 2]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_download_that_cant_be_recorded_leaves_no_file() {
+        let dir = temp("record");
+        let (part, path) = (dir.join("a.part"), dir.join("a.m4a"));
+        std::fs::write(&part, b"audio").unwrap();
+        let failed = tauri::async_runtime::block_on(place(&part, &path, || Err("database is locked".into())));
+        assert!(failed.is_err());
+        assert!(!part.exists() && !path.exists());
+        // Startup then lists nothing for it, and trying again works.
+        let (downloads, _) = Downloads::new(dir.clone(), vec![]);
+        assert!(downloads.list().is_empty());
+        std::fs::write(&part, b"audio").unwrap();
+        tauri::async_runtime::block_on(place(&part, &path, || Ok(()))).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"audio");
+        assert!(!part.exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_download_is_never_listed() {
+        let dir = temp("interrupted");
+        // Quit halfway: only the .part file exists, and no database row.
+        std::fs::write(dir.join("ddddddddddd.part"), b"half").unwrap();
+        let rows = vec![db::Download { track: track("yt:eeeeeeeeeee"), file: "eeeeeeeeeee.m4a".into(), size: 9 }];
+        let (downloads, missing) = Downloads::new(dir.clone(), rows);
+        assert!(downloads.list().is_empty());
+        assert_eq!(missing, vec!["yt:eeeeeeeeeee".to_string()]);
+        assert!(downloads.path("ddddddddddd").is_none());
+        assert!(std::fs::read_dir(&dir).unwrap().next().is_none(), "the half file is gone");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

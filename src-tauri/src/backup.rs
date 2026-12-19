@@ -180,46 +180,10 @@ fn prune(dir: &Path) {
     }
 }
 
-/// The desktop's backups folder: keeps only the newest \`keep\` automatic
-/// backups. Their names end in the date, so they sort oldest first. Backups
-/// made by hand are never deleted. (Phones do this in Kotlin, Backups.kt.)
-#[cfg_attr(not(desktop), allow(dead_code))]
-pub fn prune_auto(dir: &Path, keep: usize) {
-    let Ok(entries) = std::fs::read_dir(dir) else { return };
-    let mut autos: Vec<PathBuf> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.starts_with("Cadence auto backup ")))
-        .collect();
-    autos.sort();
-    let excess = autos.len().saturating_sub(keep);
-    for old in autos.into_iter().take(excess) {
-        let _ = std::fs::remove_file(old);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{db, Track};
-
-    #[test]
-    fn automatic_backups_keep_the_newest() {
-        let dir = temp_dir("auto");
-        std::fs::create_dir_all(&dir).unwrap();
-        for day in ["2026-11-01", "2026-11-08", "2026-11-15", "2026-11-22", "2026-11-29"] {
-            std::fs::write(dir.join(format!("Cadence auto backup {day}.cadence-backup")), "x").unwrap();
-        }
-        std::fs::write(dir.join("Cadence backup 2026-10-01.cadence-backup"), "x").unwrap();
-        prune_auto(&dir, 4);
-        let mut left: Vec<String> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-        left.sort();
-        assert_eq!(left.len(), 5);
-        // The oldest automatic one went; the one made by hand stayed.
-        assert!(!left.iter().any(|n| n.contains("2026-11-01")));
-        assert!(left.iter().any(|n| n == "Cadence backup 2026-10-01.cadence-backup"));
-        let _ = std::fs::remove_dir_all(&dir);
-    }
 
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("cadence-backup-{name}-{}", std::process::id()));
@@ -267,6 +231,143 @@ mod tests {
         let (before, _) = peek(&safety).unwrap();
         assert_eq!((before.playlists, before.liked, before.library_tracks), (2, 0, 0));
         // Windows won't delete a database that is still open.
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Every row of every table a restore brings back, in stored order.
+    fn contents(conn: &Connection) -> Vec<(String, Vec<String>)> {
+        TABLES
+            .iter()
+            .chain(&["podcasts", "episodes"])
+            .map(|table| {
+                let mut stmt = conn.prepare(&format!("SELECT * FROM {table} ORDER BY rowid")).unwrap();
+                let width = stmt.column_count();
+                let rows = stmt
+                    .query_map([], |r| {
+                        let cells: Vec<String> = (0..width).map(|i| format!("{:?}", r.get::<_, rusqlite::types::Value>(i).unwrap())).collect();
+                        Ok(cells.join("|"))
+                    })
+                    .unwrap()
+                    .collect::<rusqlite::Result<Vec<_>>>()
+                    .unwrap();
+                (table.to_string(), rows)
+            })
+            .collect()
+    }
+
+    /// Some of everything: likes, a playlist in its order, a library song,
+    /// saved lyrics, listening history and a download.
+    fn fill(conn: &Connection) {
+        db::set_liked(conn, &song("yt:a"), true).unwrap();
+        db::set_liked(conn, &song("yt:c"), true).unwrap();
+        db::create_playlist(conn, "Mix", None, &[song("yt:c"), song("yt:a"), song("yt:b")]).unwrap();
+        conn.execute("INSERT INTO tracks(path, folder, title, artist, mtime) VALUES ('f/x.mp3', 'f', 'Blue Tone', 'Act', 0)", [])
+            .unwrap();
+        let words = crate::lyrics::Lyrics { synced: None, plain: Some("la la".into()), instrumental: false };
+        db::store_lyrics(conn, "yt:a", Some(&words)).unwrap();
+        db::store_lyrics(conn, "yt:b", None).unwrap();
+        let play = db::add_play(conn, &song("yt:a"), 30).unwrap();
+        db::set_play_seconds(conn, play, 200).unwrap();
+        db::add_play(conn, &song("yt:b"), 45).unwrap();
+        conn.execute("INSERT INTO downloads(id, data, file, size, added_at) VALUES ('yt:a', '{}', 'd/a.m4a', 10, 1)", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn restore_brings_back_exactly_what_was_saved() {
+        let dir = temp_dir("exact");
+        let conn = db::open(&dir.join("cadence.db")).unwrap();
+        fill(&conn);
+        let saved = contents(&conn);
+        let file = dir.join("all.cadence-backup");
+        create(&conn, &file, "{}").unwrap();
+
+        // Change every table after the backup.
+        db::set_liked(&conn, &song("yt:c"), false).unwrap();
+        let id = db::playlists(&conn).unwrap()[0].id;
+        db::set_playlist_tracks(&conn, id, &[song("yt:b"), song("yt:a")]).unwrap();
+        db::create_playlist(&conn, "Later", None, &[song("yt:z")]).unwrap();
+        conn.execute_batch("DELETE FROM tracks; DELETE FROM lyrics; DELETE FROM downloads;").unwrap();
+        db::add_play(&conn, &song("yt:z"), 99).unwrap();
+        let changed = contents(&conn);
+        assert_ne!(changed, saved);
+
+        let (_, _, safety) = restore(&conn, &file, &dir.join("safety"), "{}").unwrap();
+        assert_eq!(contents(&conn), saved);
+        assert_eq!(db::tracks(&conn, Some("blue")).unwrap().len(), 1);
+        let order: Vec<String> = db::playlist(&conn, id).unwrap().unwrap().tracks.into_iter().map(|t| t.id).collect();
+        assert_eq!(order, ["yt:c", "yt:a", "yt:b"]);
+
+        // The safety copy holds exactly the data the restore replaced.
+        let copy = db::open(&safety).unwrap();
+        assert_eq!(contents(&copy), changed);
+        drop(copy);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_restore_that_fails_partway_changes_nothing() {
+        let dir = temp_dir("partway");
+        let conn = db::open(&dir.join("cadence.db")).unwrap();
+        fill(&conn);
+        let file = dir.join("bad.cadence-backup");
+        create(&conn, &file, "{}").unwrap();
+        // Spoil a table late in the copy: an early one is already replaced
+        // when this one fails.
+        let bad = Connection::open(&file).unwrap();
+        bad.execute_batch(
+            "DROP TABLE lyrics; CREATE TABLE lyrics (id TEXT, data TEXT, fetched_at INTEGER);
+             INSERT INTO lyrics VALUES ('yt:q', NULL, NULL);",
+        )
+        .unwrap();
+        drop(bad);
+
+        db::set_liked(&conn, &song("yt:new"), true).unwrap();
+        let before = contents(&conn);
+        let failed = restore(&conn, &file, &dir.join("safety"), "{}");
+        assert!(failed.unwrap_err().contains("nothing was changed"));
+        assert_eq!(contents(&conn), before);
+        assert_eq!(db::tracks(&conn, Some("blue")).unwrap().len(), 1);
+        drop(conn);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Today a restore leaves podcasts as they are on the phone: the backup's
+    /// followed shows and episode progress are not brought back. Whether they
+    /// should be is an open question (docs/claude-cadence-reliability.md).
+    #[test]
+    fn restore_leaves_podcasts_as_they_are() {
+        let dir = temp_dir("pods");
+        let conn = db::open(&dir.join("cadence.db")).unwrap();
+        fill(&conn);
+        conn.execute_batch(
+            "INSERT INTO podcasts(id, data, followed_at) VALUES ('show1', '{}', 5);
+             INSERT INTO episodes(id, show_id, data, position) VALUES ('ep1', 'show1', '{}', 120.5);",
+        )
+        .unwrap();
+        let file = dir.join("pods.cadence-backup");
+        create(&conn, &file, "{}").unwrap();
+
+        // Meanwhile: a new show followed, the episode finished and another half heard.
+        conn.execute_batch(
+            "INSERT INTO podcasts(id, data, followed_at) VALUES ('show2', '{}', 9);
+             UPDATE episodes SET position = 0, played = 1 WHERE id = 'ep1';
+             INSERT INTO episodes(id, show_id, data, position) VALUES ('ep2', 'show2', '{}', 30);",
+        )
+        .unwrap();
+        let pods = |c: &Connection| contents(c).into_iter().filter(|(t, _)| t == "podcasts" || t == "episodes").collect::<Vec<_>>();
+        let now = pods(&conn);
+        restore(&conn, &file, &dir.join("safety"), "{}").unwrap();
+        assert_eq!(pods(&conn), now);
+
+        // An older backup, from before podcasts, restores too.
+        let old = dir.join("old.cadence-backup");
+        create(&conn, &old, "{}").unwrap();
+        Connection::open(&old).unwrap().execute_batch("DROP TABLE episodes; DROP TABLE podcasts;").unwrap();
+        restore(&conn, &old, &dir.join("safety"), "{}").unwrap();
+        assert_eq!(pods(&conn), now);
         drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
     }

@@ -4,9 +4,7 @@
 //! by the page's `assetlinks.json`); anyone else sees the page, which offers
 //! YouTube Music and the app. Everything a link needs is in the link itself:
 //! there is no server. Phones also open YouTube and YouTube Music links
-//! (`parse_youtube`), shared to Cadence from those apps. Only phones share
-//! and open links, so the desktop leaves most of this unused.
-#![cfg_attr(desktop, allow(dead_code))]
+//! (`parse_youtube`), shared to Cadence from those apps.
 
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
