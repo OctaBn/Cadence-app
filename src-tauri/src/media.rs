@@ -65,7 +65,9 @@ struct Cached {
 
 impl Cached {
     fn new(stream: Resolved) -> Self {
-        let expiry = url_expiry(&stream.url);
+        // A link that already looks expired means the phone's clock is off:
+        // go by the cache's own timer instead of refetching every time.
+        let expiry = url_expiry(&stream.url).filter(|&t| t > now_secs().saturating_add(60));
         Self { stream: Arc::new(stream), expiry }
     }
 
@@ -149,14 +151,20 @@ mod stream_tests {
 
     #[test]
     fn checks_expiry_with_a_minute_to_spare() {
-        let cached = Cached::new(stream("https://cdn/video?id=1&expire=300&itag=2"));
-        assert!(cached.fresh(239));
-        assert!(!cached.fresh(240));
+        let now = now_secs();
+        let cached = Cached::new(stream(&format!("https://cdn/video?id=1&expire={}&itag=2", now + 300)));
+        assert!(cached.fresh(now + 239));
+        assert!(!cached.fresh(now + 240));
+        // A clock far ahead of YouTube's must not expire every link at once.
+        assert!(Cached::new(stream("https://cdn/video?expire=300")).fresh(now));
         assert_eq!(url_expiry("https://cdn/expire/456/index?foo=1"), Some(456));
         assert_eq!(url_expiry("https://cdn/file?expire=unknown"), None);
-        let mut old = stream("https://cdn/video");
-        old.resolved_at -= STREAM_TTL;
-        assert!(!Cached::new(old).fresh(0));
+        // A computer started less than STREAM_TTL ago can't go back that far.
+        if let Some(at) = Instant::now().checked_sub(STREAM_TTL) {
+            let mut old = stream("https://cdn/video");
+            old.resolved_at = at;
+            assert!(!Cached::new(old).fresh(0));
+        }
     }
 
     #[test]
@@ -367,7 +375,8 @@ impl ImageCache {
             // Named for this fetch alone, should another run alongside.
             static FETCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
             let part = path.with_extension(format!("{}.part", FETCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
-            if tokio::fs::write(&part, &bytes).await.is_ok() && tokio::fs::rename(&part, &path).await.is_err() {
+            // A half-written or unrenamed copy is no use: don't leave it behind.
+            if tokio::fs::write(&part, &bytes).await.is_err() || tokio::fs::rename(&part, &path).await.is_err() {
                 let _ = tokio::fs::remove_file(&part).await;
             }
             Ok(bytes)

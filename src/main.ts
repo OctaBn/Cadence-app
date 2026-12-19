@@ -2210,7 +2210,8 @@ function downloadBadge(id: string): string {
 }
 
 async function downloadTracks(tracks: Track[]) {
-  if (!engine?.installed && tracks.some((t) => t.id.startsWith("yt:"))) return toast("The YouTube engine isn't ready. Try again from Search.", "error");
+  if (!engine?.installed && tracks.some((t) => t.id.startsWith("yt:")))
+    return toast(engine ? "The YouTube engine isn't ready. Try again from Search." : "The YouTube engine is still starting. Try again in a moment.", "error");
   try {
     const added = await api.downloadAdd(tracks, settings.get<DownloadQuality>("downloadQuality", "normal"));
     if (added) toast(added === 1 ? "Downloading" : `Downloading ${added} ${tracks.every(isEpisode) ? "episodes" : "songs"}`);
