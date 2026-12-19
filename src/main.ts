@@ -89,7 +89,6 @@ const downloads = new Map<string, DownloadItem>();
 type SearchTab = "songs" | "artists" | "albums" | "podcasts";
 const search = { query: "", results: [] as Track[], shown: "", loading: false, error: "", token: 0, pages: null as SearchPages | null, shows: null as Show[] | null, tab: "songs" as SearchTab };
 let engine: YtDlpStatus | null = null;
-let installing: { downloaded: number; total: number | null } | null = null;
 
 // ---- helpers ---------------------------------------------------------------
 
@@ -1946,33 +1945,18 @@ function renderEngineBanner() {
     el.innerHTML = "";
     return;
   }
-  const pct = installing?.total ? Math.round((installing.downloaded / installing.total) * 100) : null;
   el.innerHTML = `<div class="banner">
       <div>
-        <strong>One more step for YouTube playback</strong>
-        <p>Cadence uses yt-dlp, a free open-source tool, to play songs. It is downloaded from its official GitHub release and checked against the published checksum.</p>
+        <strong>YouTube playback unavailable</strong>
+        <p>Cadence couldn't start its bundled yt-dlp. Your downloaded songs and local files still work.</p>
       </div>
-      ${
-        installing
-          ? `<div class="progress"><div style="width:${pct ?? 30}%"></div></div><span class="muted">${pct != null ? `${pct}%` : "Downloading…"}</span>`
-          : `<button class="btn primary" id="install-ytdlp">${icon("download", 18)}Download yt-dlp</button>`
-      }
+      <button class="btn primary" id="retry-ytdlp">Try again</button>
     </div>`;
-  document.getElementById("install-ytdlp")?.addEventListener("click", () => void installYtDlp());
-}
-
-async function installYtDlp() {
-  installing = { downloaded: 0, total: null };
-  renderEngineBanner();
-  try {
-    engine = await api.ytdlpInstall();
-    toast(`yt-dlp ${engine.version ?? ""} is ready`);
-  } catch (e) {
-    toast(`Could not install yt-dlp: ${e}`, "error");
-  }
-  installing = null;
-  renderEngineBanner();
-  renderEngineStatus();
+  document.getElementById("retry-ytdlp")?.addEventListener("click", async () => {
+    engine = await api.ytdlpStatus();
+    renderEngineBanner();
+    renderEngineStatus();
+  });
 }
 
 function renderEngineStatus() {
@@ -2226,7 +2210,7 @@ function downloadBadge(id: string): string {
 }
 
 async function downloadTracks(tracks: Track[]) {
-  if (!engine?.installed && tracks.some((t) => t.id.startsWith("yt:"))) return toast("Downloading needs yt-dlp. Set it up from the Search page first.", "error");
+  if (!engine?.installed && tracks.some((t) => t.id.startsWith("yt:"))) return toast("The YouTube engine isn't ready. Try again from Search.", "error");
   try {
     const added = await api.downloadAdd(tracks, settings.get<DownloadQuality>("downloadQuality", "normal"));
     if (added) toast(added === 1 ? "Downloading" : `Downloading ${added} ${tracks.every(isEpisode) ? "episodes" : "songs"}`);
@@ -2839,7 +2823,7 @@ function renderSettings() {
         <b>yt-dlp</b><span class="mono">${esc(engine?.version ?? "")}</span>
         <span class="pill ${ready ? "ok" : "warn"}"><i></i>${ready ? "Ready" : "Not set up"}</span>
       </div>
-      <button class="btn outline" id="ytdlp-update">${icon("refresh", 18)}Check for updates</button>
+      <span class="muted">Bundled with Cadence and updated with the app.</span>
     </div>
     <h2 class="section-label">Playback</h2>
     <div class="box">
@@ -2955,19 +2939,6 @@ function renderSettings() {
   };
   $("#backup").onclick = () => void backUp();
   $("#restore").onclick = () => void restoreBackup();
-  const update = $<HTMLButtonElement>("#ytdlp-update");
-  update.onclick = async () => {
-    const before = engine?.version;
-    update.disabled = true;
-    update.lastChild!.textContent = "Checking…";
-    try {
-      engine = await api.ytdlpUpdate();
-      toast(engine.version === before ? "yt-dlp is up to date" : `yt-dlp updated to ${engine.version}`);
-    } catch (e) {
-      toast(String(e), "error");
-    }
-    renderEngineStatus();
-  };
 }
 
 // ---- app updates -------------------------------------------------------------------
@@ -5711,17 +5682,6 @@ async function boot() {
   // The song left in the player bar is the likeliest first play, and a lookup
   // takes seconds. It also gets YouTube's player prepared.
   if (player.current) player.warm(player.current);
-  await listen<{ downloaded: number; total: number | null }>("ytdlp-progress", (e) => {
-    installing = e.payload;
-    renderEngineBanner();
-  });
-  await listen<string>("ytdlp-updated", async (e) => {
-    engine = await api.ytdlpStatus();
-    renderEngineStatus();
-    renderEngineBanner();
-    toast(`yt-dlp updated to ${e.payload}`);
-  });
-
   await listen<DownloadItem>("download", (e) => onDownload(e.payload));
   await listen<DownloadItem[]>("downloads-queued", (e) => onDownloadsQueued(e.payload));
 

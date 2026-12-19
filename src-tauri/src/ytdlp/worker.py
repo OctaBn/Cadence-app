@@ -29,6 +29,9 @@ def main():
     os.dup2(2, 1)
 
     import yt_dlp
+    # Import the lazy YouTube extractor before accepting playback requests.
+    import yt_dlp.extractor.youtube
+    from yt_dlp.version import __version__
     from yt_dlp.globals import plugin_dirs
     from yt_dlp.plugins import load_all_plugins
 
@@ -62,6 +65,9 @@ def main():
             replies.flush()
 
     def run(args):
+        # The app sends this at startup. No URL, network request or download.
+        if args[-1:] == ['--version']:
+            return 0, __version__, ''
         log = Log()
         out = io.StringIO()
         try:

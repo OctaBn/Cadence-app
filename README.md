@@ -110,6 +110,10 @@ There's no server behind Cadence and no local web server either: the app streams
 
 For playback and downloads, Cadence asks yt-dlp for the selected audio URL, request headers, file type and size when known.
 
+Android bundles the [OctaBn yt-dlp fork](https://github.com/OctaBn/yt-dlp) based on 2026.12.12. The Python worker loads YouTube in the background at launch and exits after ten idle minutes. Cadence prepares the next track as the queue changes. Playback and downloads share pending lookups. The app keeps up to 64 resolved streams in memory and refreshes them after three hours or a minute before a known URL expiry, whichever comes first. Different audio qualities use separate entries.
+
+The Android engine updates with the app. To refresh it, build the fork's CPython 3.12 Android archive with `devscripts/make_android.py`, replace `src-tauri/android-plugin/android/src/main/res/raw/ytdlp` and update the SHA-256 in `CadencePlugin.kt`. The plugin checks the installed copy at startup so an older download cannot override the bundled version.
+
 It's built with [Tauri 2](https://tauri.app): a Rust core and a plain TypeScript page, no framework.
 
 ## Project layout

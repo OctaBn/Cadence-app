@@ -27,20 +27,6 @@ pub struct Output {
     pub err: String,
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Version {
-    pub version: Option<String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Update {
-    /// False when the bundled copy was already the latest release.
-    pub updated: bool,
-    pub version: Option<String>,
-}
-
 #[derive(Serialize)]
 struct Args<'a> {
     args: &'a [String],
@@ -152,17 +138,6 @@ impl<R: Runtime> CadenceAndroid<R> {
         self.0
             .run_mobile_plugin("ytdlp", Args { args, worker })
             .map_err(|e| e.to_string())
-    }
-
-    pub fn ytdlp_version(&self) -> Result<Option<String>, String> {
-        self.0
-            .run_mobile_plugin::<Version>("ytdlpVersion", ())
-            .map(|v| v.version)
-            .map_err(|e| e.to_string())
-    }
-
-    pub fn ytdlp_update(&self) -> Result<Update, String> {
-        self.0.run_mobile_plugin("ytdlpUpdate", ()).map_err(|e| e.to_string())
     }
 
     /// Shows `state` (the page's `MediaState`) on the lock screen and in the

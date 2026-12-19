@@ -2,7 +2,7 @@
 //! systems only let the computer build the code for its tests and checks.
 
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::{backup, db, downloads, importer, library, lyrics, podcasts, share, updater, yours, ytdlp, ytmusic, AppState, CmdResult, Track};
 
@@ -64,8 +64,11 @@ pub async fn prefetch(state: State<'_, AppState>, id: String) -> CmdResult<bool>
     let Some(video_id) = id.strip_prefix("yt:") else {
         return Ok(true);
     };
-    // Downloaded songs play from disk; there is nothing to resolve.
-    if state.downloads.path(video_id).is_some() {
+    if !crate::media::valid_video_id(video_id) {
+        return Err("bad video id".into());
+    }
+    // A hit shouldn't occupy a slot or duplicate a pending lookup.
+    if state.downloads.path(video_id).is_some() || state.streams.contains(video_id, ytdlp::Quality::Normal) {
         return Ok(true);
     }
     let Ok(_slot) = state.prefetch_slots.try_acquire() else {
@@ -77,35 +80,6 @@ pub async fn prefetch(state: State<'_, AppState>, id: String) -> CmdResult<bool>
 
 #[tauri::command]
 pub async fn ytdlp_status(state: State<'_, AppState>) -> CmdResult<ytdlp::Status> {
-    Ok(state.ytdlp.status().await)
-}
-
-#[derive(Clone, Serialize)]
-struct InstallProgress {
-    downloaded: u64,
-    total: Option<u64>,
-}
-
-#[tauri::command]
-pub async fn ytdlp_install(app: AppHandle, state: State<'_, AppState>) -> CmdResult<ytdlp::Status> {
-    let mut last_emit = 0;
-    state
-        .ytdlp
-        .install(&state.http, |downloaded, total| {
-            // Report roughly every 256 KB.
-            if downloaded - last_emit >= 256 * 1024 || Some(downloaded) == total {
-                last_emit = downloaded;
-                let _ = app.emit("ytdlp-progress", InstallProgress { downloaded, total });
-            }
-        })
-        .await?;
-    Ok(state.ytdlp.status().await)
-}
-
-/// Looks for a newer yt-dlp now rather than at the weekly check.
-#[tauri::command]
-pub async fn ytdlp_update(state: State<'_, AppState>) -> CmdResult<ytdlp::Status> {
-    state.ytdlp.update(&state.http).await?;
     Ok(state.ytdlp.status().await)
 }
 

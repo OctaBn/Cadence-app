@@ -280,8 +280,6 @@ export const api = {
   prefetch: (id: string) => invoke<boolean>("prefetch", { id }),
   ytdlpStatus: () => invoke<YtDlpStatus>("ytdlp_status"),
   mediaState: (state: MediaState) => invoke<void>("media_state", { state }),
-  ytdlpInstall: () => invoke<YtDlpStatus>("ytdlp_install"),
-  ytdlpUpdate: () => invoke<YtDlpStatus>("ytdlp_update"),
   /** Library songs by `artist` ("" for none), on `album`, or both. */
   librarySongsBy: (artist: string | null, album: string | null) => invoke<Track[]>("library_songs_by", { artist, album }),
   /** With `limit`, only the best few songs for `query`. */

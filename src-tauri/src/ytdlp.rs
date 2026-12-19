@@ -1,8 +1,6 @@
 //! Running yt-dlp, which resolves YouTube video ids into direct audio stream
 //! URLs. It runs on the phone (`android`); reading its output is here.
 
-use std::time::Duration;
-
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -18,9 +16,6 @@ pub use android::YtDlp;
 #[cfg(not(target_os = "android"))]
 pub use host::YtDlp;
 
-/// YouTube changes often and old yt-dlp releases stop working, so the copy
-/// Cadence manages is checked for updates this often.
-const UPDATE_INTERVAL: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// Passed on every run, before the run's own arguments.
 const BASE_ARGS: &[&str] = &["--no-warnings", "--ignore-config"];
 

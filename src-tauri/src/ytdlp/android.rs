@@ -2,24 +2,16 @@
 //! QuickJS), run through Cadence's Kotlin plugin.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_cadence_android::CadenceAndroidExt;
-use tokio::sync::RwLock;
 
-use super::{Status, UPDATE_INTERVAL};
+use super::Status;
 
 pub struct YtDlp {
     app: AppHandle,
-    /// Touched after every update check; its age says when the next is due.
-    stamp: PathBuf,
-    /// Runs share it; an update takes it alone so no run sees a half-written copy.
-    lock: RwLock<()>,
-    /// When a run last started or ended, or the app started.
-    used: Mutex<Instant>,
     /// yt-dlp's cache. It finds no home folder on Android and would cache
     /// nothing, fetching YouTube's player (3 MB) and working out its
     /// signature code again for every song.
@@ -59,9 +51,6 @@ impl YtDlp {
     pub fn new(app: AppHandle, bin_dir: PathBuf) -> Self {
         Self {
             app,
-            stamp: bin_dir.join("ytdlp-checked"),
-            lock: RwLock::new(()),
-            used: Mutex::new(Instant::now()),
             cache_dir: bin_dir.join("ytdlp-cache"),
             plugin_dir: install_plugin(&bin_dir),
             worker: install_worker(&bin_dir),
@@ -103,13 +92,14 @@ impl YtDlp {
     }
 
     pub async fn status(&self) -> Status {
-        // Waits out a running update, so the version shown is the new one.
-        let _guard = self.lock.read().await;
+        // This also starts the persistent worker and imports YouTube offline.
+        let worker = self.worker.clone();
         let version = self
-            .call(|app| app.cadence_android().ytdlp_version())
+            .call(move |app| app.cadence_android().ytdlp(&["--version".into()], worker.as_deref()))
             .await
             .ok()
-            .flatten();
+            .filter(|out| out.exit_code == 0 && !out.out.trim().is_empty())
+            .map(|out| format!("{} (OctaBn)", out.out.trim()));
         Status {
             installed: version.is_some(),
             managed: true,
@@ -119,59 +109,7 @@ impl YtDlp {
         }
     }
 
-    /// Also due on first launch: the copy in the app is as old as the app.
-    pub fn update_due(&self) -> bool {
-        std::fs::metadata(&self.stamp)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| SystemTime::now().duration_since(t).ok())
-            .is_none_or(|age| age > UPDATE_INTERVAL)
-    }
-
-    /// Updates the bundled copy to the latest release. Returns the new
-    /// version, or `None` when it was already current.
-    pub async fn update(&self, _http: &reqwest::Client) -> Result<Option<String>, String> {
-        let _guard = self.lock.write().await;
-        let update = self.call(|app| app.cadence_android().ytdlp_update()).await?;
-        if let Some(dir) = self.stamp.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        let _ = std::fs::write(&self.stamp, b"");
-        if update.updated {
-            // A new yt-dlp may prepare players differently.
-            let _ = std::fs::remove_dir_all(self.player_cache());
-        }
-        Ok(update.version.filter(|_| update.updated))
-    }
-
-    /// yt-dlp always comes with the app here; "installing" means updating it.
-    pub async fn install(
-        &self,
-        http: &reqwest::Client,
-        _progress: impl FnMut(u64, Option<u64>),
-    ) -> Result<String, String> {
-        self.update(http).await?;
-        self.status()
-            .await
-            .version
-            .ok_or_else(|| "yt-dlp does not run on this phone".to_string())
-    }
-
-    /// How long no song has been looked up (nor the app started).
-    pub fn quiet_for(&self) -> Duration {
-        self.used.lock().unwrap().elapsed()
-    }
-
     pub(super) async fn run_json(&self, args: &[&str]) -> Result<Value, String> {
-        let used = || *self.used.lock().unwrap() = Instant::now();
-        used();
-        let out = self.run_json_now(args).await;
-        used();
-        out
-    }
-
-    async fn run_json_now(&self, args: &[&str]) -> Result<Value, String> {
-        let _guard = self.lock.read().await;
         let cache_dir = self.cache_dir.to_string_lossy();
         let plugins = self.plugin_dir.as_deref().map(|d| ["--plugin-dirs", d]);
         let args: Vec<String> = super::BASE_ARGS

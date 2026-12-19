@@ -91,7 +91,9 @@ export class Player extends EventTarget {
   /** The song given a second go after its stream failed, this play (`onError`). */
   private retried: string | null = null;
   private warmed = new Map<string, number>();
+  private lookups = new Map<string, Promise<boolean>>();
   private prefetchTimer: number | undefined;
+  private prefetchGeneration = 0;
   private ahead: Track[] = [];
   private aheadRunning = false;
   /** Songs queued by hand; they play before the rest of the list. */
@@ -111,7 +113,6 @@ export class Player extends EventTarget {
   private suggested = new WeakSet<Track>();
   private suggestions: Track[] = [];
   private suggesting = false;
-  private warmingSuggestions = false;
   /** Autoplay's request on its way, shared by whatever asks meanwhile, and
    *  the list it was for. */
   private filling: { gen: number; done: Promise<boolean> } | null = null;
@@ -142,6 +143,7 @@ export class Player extends EventTarget {
     if (on) clearTimeout(this.gaplessTimer);
     // An element repeating by itself never ends, and it has to, to stop.
     this.audio.loop = this.repeat === "one" && !on;
+    this.scheduleNext();
   }
 
   /** The element that is playing. Its events drive the UI; the spare's don't. */
@@ -162,21 +164,23 @@ export class Player extends EventTarget {
       "pause",
       live(() => {
         clearTimeout(this.gaplessTimer);
+        this.cancelPrefetch();
         this.emit("state");
       }),
     );
-    el.addEventListener("waiting", live(() => this.setLoading(true)));
+    el.addEventListener(
+      "waiting",
+      live(() => {
+        this.cancelPrefetch();
+        this.setLoading(true);
+      }),
+    );
     el.addEventListener(
       "playing",
       live(() => {
         this.setLoading(false);
         this.errorStreak = 0;
-        // Resolve the next YouTube stream while this one plays.
-        clearTimeout(this.prefetchTimer);
-        this.prefetchTimer = window.setTimeout(() => {
-          const next = this.queue[this.upcomingIndex()];
-          if (next) this.warm(next);
-        }, 2000);
+        this.scheduleNext();
       }),
     );
     el.addEventListener("canplay", live(() => this.setLoading(false)));
@@ -251,7 +255,9 @@ export class Player extends EventTarget {
     // while the outgoing one is still draining its last chunk.
     if (remaining < 1.5 && ready) {
       this.gaplessTimer = window.setTimeout(() => {
-        if (this.audio === a && !a.paused && !this.stopAtEnd && this.upcomingIndex() === next) this.load(next, true, true, true);
+        if (this.audio === a && !a.paused && !a.loop && !this.stopAtEnd && this.upcomingIndex() === next && this.queue[next] === track) {
+          this.load(next, true, true, true);
+        }
       }, remaining * 1000);
     }
   }
@@ -386,6 +392,7 @@ export class Player extends EventTarget {
   }
 
   private queueChanged() {
+    this.scheduleNext();
     this.saveQueue();
     this.emit("queue");
   }
@@ -584,7 +591,6 @@ export class Player extends EventTarget {
    * like the list's come from YouTube Music's radio for a few of its songs.
    */
   private async suggest() {
-    this.warmSuggestions();
     if (!this.smart || this.suggesting || this.index < 0) return;
     const gen = this.listGen;
     const slots = () => {
@@ -625,31 +631,12 @@ export class Player extends EventTarget {
         this.queue.splice(i, 0, copy);
       }
       kept();
-      if (at.length) {
-        this.queueChanged();
-        this.warmSuggestions();
-      }
+      if (at.length) this.queueChanged();
     } catch {
       // Offline, say: it's plain shuffle until the next song.
     } finally {
       this.suggesting = false;
     }
-  }
-
-  /**
-   * Looks up the next two suggestions ahead of time, one after the other:
-   * they are songs never played, so skipping to one would otherwise wait for
-   * yt-dlp. (The song right after the playing one is looked up anyway.)
-   */
-  private warmSuggestions() {
-    if (!this.smart || this.warmingSuggestions) return;
-    const soon = this.queue.slice(this.index + 1, this.index + 9).filter((t) => this.suggested.has(t)).slice(0, 2);
-    if (!soon.length) return;
-    this.warmingSuggestions = true;
-    void (async () => {
-      for (const t of soon) await this.lookUp(t);
-      this.warmingSuggestions = false;
-    })();
   }
 
   /**
@@ -728,6 +715,7 @@ export class Player extends EventTarget {
     settings.set("repeat", this.repeat);
     // The element loops by itself, which is seamless.
     this.audio.loop = this.repeat === "one" && !this.stopAtEnd;
+    this.scheduleNext();
     this.emit("state");
   }
 
@@ -782,6 +770,7 @@ export class Player extends EventTarget {
     // Once it plays, a queued song is just part of the list.
     this.queued.delete(track);
     clearTimeout(this.gaplessTimer);
+    this.cancelPrefetch();
     this.cancelPauseFade();
     const outgoing = this.audio;
     if (this.preloaded === track.id && this.spare.hasAttribute("src")) {
@@ -816,6 +805,44 @@ export class Player extends EventTarget {
     this.emit("state");
   }
 
+  private cancelPrefetch() {
+    clearTimeout(this.prefetchTimer);
+    this.prefetchGeneration++;
+  }
+
+  /** Follow queue edits and late radio results without starting a lookup for
+   *  each intermediate order while the user skips or reorders songs. */
+  private scheduleNext() {
+    this.cancelPrefetch();
+    const next = this.queue[this.upcomingIndex()];
+    if (this.preloaded && (this.preloaded !== next?.id || this.stopAtEnd || this.audio.loop)) {
+      this.preloaded = null;
+      this.release(this.spare);
+    }
+    if (!next || !this.current || !this.playing || this.loading || this.audio.loop || this.stopAtEnd) return;
+    const generation = this.prefetchGeneration;
+    const current = () => generation === this.prefetchGeneration && this.playing && !this.loading;
+    const prepare = async (retry: boolean) => {
+      if (!current()) return;
+      if (next.id !== this.current?.id && next.id !== this.preloaded) {
+        const busy = await this.lookUp(next);
+        if (!current()) return;
+        if (busy) {
+          if (retry) this.prefetchTimer = window.setTimeout(() => void prepare(false), 1500);
+          return;
+        }
+      }
+      // On unmetered connections, prepare smart-shuffle suggestions after the next song.
+      if (!this.smart || !(await api.unmetered().catch(() => false))) return;
+      const soon = this.queue.slice(this.index + 2, this.index + 9).filter((t) => this.suggested.has(t)).slice(0, 2);
+      for (const track of soon) {
+        if (!current() || !this.smart) return;
+        await this.lookUp(track);
+      }
+    };
+    this.prefetchTimer = window.setTimeout(() => void prepare(true), 350);
+  }
+
   /**
    * Resolves a YouTube stream ahead of time (yt-dlp takes a few seconds), so
    * it starts almost immediately when played. Cheap to call repeatedly.
@@ -824,15 +851,26 @@ export class Player extends EventTarget {
     void this.lookUp(track);
   }
 
-  private async lookUp(track: Track) {
-    if (!track.id.startsWith("yt:")) return;
-    const last = this.warmed.get(track.id) ?? 0;
-    // The back end keeps resolved streams for hours; re-warming is rarely needed.
-    if (Date.now() - last < 30 * 60 * 1000) return;
-    this.warmed.set(track.id, Date.now());
-    // `false` means the back end was busy and skipped it; allow a retry.
-    const started = await api.prefetch(track.id).catch(() => false);
-    if (!started) this.warmed.delete(track.id);
+  /** Returns true only if all prefetch slots were busy and a retry is useful. */
+  private async lookUp(track: Track): Promise<boolean> {
+    if (!track.id.startsWith("yt:")) return false;
+    const pending = this.lookups.get(track.id);
+    if (pending) return pending;
+    // Only suppress bursts. The backend knows which URLs are still usable.
+    const now = Date.now();
+    for (const [id, at] of this.warmed) if (now - at >= 30_000) this.warmed.delete(id);
+    if (this.warmed.has(track.id)) return false;
+    const lookup = api
+      .prefetch(track.id)
+      .then((started) => {
+        if (started) this.warmed.set(track.id, Date.now());
+        return started === false;
+      })
+      .catch(() => false);
+    this.lookups.set(track.id, lookup);
+    const busy = await lookup;
+    this.lookups.delete(track.id);
+    return busy;
   }
 
   /**

@@ -292,6 +292,155 @@ test("Shuffle on and off keeps songs queued by hand in the order queued", () => 
   assert.deepEqual(ids(p), ["A", "X", "Y"]);
 });
 
+// ---- Predictive loading --------------------------------------------------------------
+
+function prefetched() {
+  const calls: string[] = [];
+  api.prefetch = async (id) => {
+    calls.push(String(id));
+    return true;
+  };
+  return calls;
+}
+
+test("Only the settled next song is prepared, after playback starts and after edits", async () => {
+  const calls = prefetched();
+  const p = new Player();
+  p.playList(["A", "B", "C", "D"].map(song), 0);
+  p.playNext(song("X"));
+  mock.timers.tick(1000);
+  assert.deepEqual(calls, [], "the current song is still loading");
+  p.audio.dispatchEvent(new Event("playing"));
+  p.playNext(song("Y"));
+  p.playNext(song("Z"));
+  mock.timers.tick(500);
+  assert.deepEqual(calls, ["yt:Z"]);
+  await tick();
+  p.setShuffle(true);
+  mock.timers.tick(500);
+  assert.deepEqual(calls, ["yt:Z"], "shuffle keeps the queued song next");
+  p.removeAt(1);
+  mock.timers.tick(500);
+  assert.deepEqual(calls, ["yt:Z", "yt:Y"]);
+  p.playNext(song("T"));
+  p.next();
+  mock.timers.tick(1000);
+  assert.deepEqual(calls, ["yt:Z", "yt:Y"], "a manual skip cancels the pending lookup");
+});
+
+test("Late autoplay results prepare the new next song", async () => {
+  const calls = prefetched();
+  const radio = held<T[]>();
+  api.recommendations = () => radio.promise;
+  const p = new Player();
+  p.setAutoplay(true);
+  p.playList([song("A")], 0);
+  p.audio.dispatchEvent(new Event("playing"));
+  mock.timers.tick(3000);
+  radio.settle([song("B"), song("C")]);
+  await tick();
+  mock.timers.tick(500);
+  assert.deepEqual(calls, ["yt:B"]);
+});
+
+test("Pause, sleep timer, repeat one and local tracks suppress speculative requests", () => {
+  const calls = prefetched();
+  const p = new Player();
+  p.playList(["A", "B"].map(song), 0);
+  p.audio.dispatchEvent(new Event("playing"));
+  p.pause();
+  mock.timers.tick(500);
+  p.play();
+  p.audio.dispatchEvent(new Event("playing"));
+  p.stopAtEnd = true;
+  mock.timers.tick(500);
+  p.stopAtEnd = false;
+  p.cycleRepeat();
+  p.cycleRepeat();
+  mock.timers.tick(500);
+  p.cycleRepeat();
+  for (const id of ["local:1", "pod:2"]) {
+    p.setUpcoming([{ ...song("C"), id }]);
+    mock.timers.tick(500);
+  }
+  assert.deepEqual(calls, []);
+  p.playList(["A", "B"].map(song), 1);
+  p.audio.dispatchEvent(new Event("playing"));
+  p.cycleRepeat();
+  mock.timers.tick(500);
+  assert.deepEqual(calls, ["yt:A"], "repeat all wraps to the first song");
+});
+
+test("A page lookup and the queue share a busy result and retry just once", async () => {
+  const first = held<boolean>();
+  let calls = 0;
+  api.prefetch = async () => (++calls === 1 ? first.promise : false);
+  const p = new Player();
+  p.warm(song("B"));
+  p.playList(["A", "B"].map(song), 0);
+  p.audio.dispatchEvent(new Event("playing"));
+  mock.timers.tick(500);
+  assert.equal(calls, 1);
+  first.settle(false);
+  await tick();
+  mock.timers.tick(2000);
+  await tick();
+  mock.timers.tick(2000);
+  assert.equal(calls, 2);
+});
+
+test("A busy result from an old queue cannot schedule a retry after the queue changes", async () => {
+  const first = held<boolean>();
+  const calls: unknown[] = [];
+  api.prefetch = async (id) => (calls.push(id), id === "yt:B" ? first.promise : true);
+  const p = new Player();
+  p.playList(["A", "B"].map(song), 0);
+  p.audio.dispatchEvent(new Event("playing"));
+  mock.timers.tick(500);
+  p.playNext(song("C"));
+  first.settle(false);
+  await tick();
+  mock.timers.tick(3000);
+  assert.deepEqual(calls, ["yt:B", "yt:C"]);
+});
+
+test("Smart shuffle prepares the immediate next song first and limits extra lookups to unmetered networks", async () => {
+  const calls = prefetched();
+  api.recommendations = async () => ["S1", "S2"].map(song);
+  api.unmetered = async () => false;
+  const p = new Player();
+  p.playList(["A", "B", "C", "D", "E", "F", "G"].map(song), 0);
+  p.setSmart(true);
+  await tick();
+  p.audio.dispatchEvent(new Event("playing"));
+  mock.timers.tick(500);
+  await tick();
+  assert.deepEqual(calls, [p.queue[1].id]);
+  api.unmetered = async () => true;
+  p.move(2, 1);
+  mock.timers.tick(500);
+  await tick();
+  assert.deepEqual(calls.slice(1), [p.queue[1].id, ...p.queue.filter((_, i) => p.isSuggested(i)).map((t) => t.id)]);
+});
+
+test("Editing the queue in the last second cancels a stale gapless transition", () => {
+  const p = new Player();
+  p.playList(["A", "B"].map(song), 0);
+  const a = p.audio;
+  a.duration = 200;
+  a.currentTime = 199.2;
+  a.dispatchEvent(new Event("timeupdate"));
+  const spare = (p as unknown as { elements: HTMLAudioElement[] }).elements.find((el) => el !== a)!;
+  Object.assign(spare, { readyState: 4 });
+  a.dispatchEvent(new Event("timeupdate"));
+  p.playNext(song("C"));
+  assert.equal(spare.hasAttribute("src"), false);
+  mock.timers.tick(1000);
+  assert.equal(p.current?.title, "A");
+  finish(p);
+  assert.equal(p.current?.title, "C");
+});
+
 // ---- Smart shuffle -------------------------------------------------------------------
 
 test("Smart shuffle off takes out its suggestions and keeps songs queued by hand", async () => {

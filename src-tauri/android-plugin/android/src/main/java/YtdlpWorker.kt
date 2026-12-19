@@ -58,7 +58,7 @@ internal object YtdlpWorker {
         }
     }
 
-    /** Ends the worker; the next run starts a new one (after a yt-dlp update, say). */
+    /** Ends a broken worker so the next request can start a new one. */
     @Synchronized
     fun stop() {
         worker?.process?.destroy()
@@ -103,7 +103,7 @@ internal object YtdlpWorker {
             try {
                 process.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) }
             } catch (e: IOException) {
-                // Stopping the worker during an update closes this pipe mid-read.
+                // Stopping the worker can close this pipe mid-read.
             }
         }, "ytdlp-worker-err").start()
         return w

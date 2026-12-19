@@ -31,6 +31,8 @@ import com.yausername.youtubedl_android.YoutubeDL
 import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
 import java.util.concurrent.Executors
 
 @InvokeArg
@@ -173,8 +175,39 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
     @Synchronized
     private fun ensureInit() {
         if (initialized) return
-        YoutubeDL.getInstance().init(activity.applicationContext)
+        val context = activity.applicationContext
+        YoutubeDL.getInstance().init(context)
+        // The library keeps an existing download across app upgrades. Both the
+        // worker and the one-shot fallback must use our bundled fork instead.
+        val archive = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp")
+        if (!matchesFork(archive)) {
+            val tmp = File.createTempFile("yt-dlp-", ".tmp", archive.parentFile)
+            try {
+                context.resources.openRawResource(R.raw.ytdlp).use { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                }
+                check(matchesFork(tmp)) { "Unexpected bundled yt-dlp archive" }
+                android.system.Os.rename(tmp.path, archive.path)
+            } finally {
+                tmp.delete()
+            }
+        }
         initialized = true
+    }
+
+    private fun matchesFork(file: File): Boolean {
+        if (!file.isFile) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(64 * 1024)
+            while (true) {
+                val n = input.read(buffer)
+                if (n < 0) break
+                digest.update(buffer, 0, n)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) } ==
+            "84519af0c8797d1d8ce38670d7609b06e85c4a18aa81bbd1d22b869a66c7df86"
     }
 
     private fun background(invoke: Invoke, work: () -> JSObject) {
@@ -449,39 +482,6 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         background(invoke) {
             MusicFiles.copy(activity.contentResolver, args.uri, args.path)
             JSObject()
-        }
-    }
-
-    @Command
-    fun ytdlpVersion(invoke: Invoke) {
-        background(invoke) {
-            ensureInit()
-            JSObject().put("version", version())
-        }
-    }
-
-    /** The library only remembers versions it downloaded; ask the bundled copy otherwise. */
-    private fun version(): String? {
-        YoutubeDL.getInstance().version(activity.applicationContext)?.let { return it }
-        return try {
-            val request = YoutubeDLRequest(emptyList<String>()).addCommands(listOf("--version"))
-            YoutubeDL.getInstance().execute(request).out.trim().ifEmpty { null }
-        } catch (e: YoutubeDLException) {
-            null
-        }
-    }
-
-    @Command
-    fun ytdlpUpdate(invoke: Invoke) {
-        background(invoke) {
-            ensureInit()
-            val context = activity.applicationContext
-            // The worker has the old copy loaded; the next run starts it anew.
-            YtdlpWorker.stop()
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context)
-            JSObject()
-                .put("updated", status == YoutubeDL.UpdateStatus.DONE)
-                .put("version", version())
         }
     }
 }

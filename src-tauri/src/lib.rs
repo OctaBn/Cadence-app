@@ -22,7 +22,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager};
+use tauri::Manager;
 
 /// A playable item, either a YouTube video or a file in the local library.
 /// `id` is prefixed with its source: `yt:<videoId>` or `local:<rowid>`.
@@ -134,27 +134,14 @@ pub fn run() {
             });
             tauri::async_runtime::spawn(downloads::Downloads::run(app.handle().clone()));
 
-            // Keep the managed yt-dlp current; YouTube breaks old releases.
-            // Songs can't be looked up while it updates (downloading the new
-            // copy, when there is one), so it waits for a quiet minute instead
-            // of holding up the first song after launch.
-            let handle = app.handle().clone();
-            tauri::async_runtime::spawn(async move {
-                let state = handle.state::<AppState>();
-                if !state.ytdlp.update_due() {
-                    return;
-                }
-                while state.ytdlp.quiet_for() < Duration::from_secs(60) {
-                    tokio::time::sleep(Duration::from_secs(10)).await;
-                }
-                match state.ytdlp.update(&state.http).await {
-                    Ok(Some(version)) => {
-                        let _ = handle.emit("ytdlp-updated", version);
-                    }
-                    Ok(None) => {}
-                    Err(e) => eprintln!("yt-dlp update failed: {e}"),
-                }
-            });
+            // Warm the bundled fork off the UI thread, without resolving a URL.
+            #[cfg(target_os = "android")]
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    let _ = handle.state::<AppState>().ytdlp.status().await;
+                });
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -163,8 +150,6 @@ pub fn run() {
             commands::youtube_playlist,
             commands::prefetch,
             commands::ytdlp_status,
-            commands::ytdlp_install,
-            commands::ytdlp_update,
             commands::library_tracks,
             commands::library_songs_by,
             commands::library_count,
