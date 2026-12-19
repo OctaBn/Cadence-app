@@ -2,7 +2,8 @@
 //! QuickJS), run through Cadence's Kotlin plugin.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::Value;
 use tauri::AppHandle;
@@ -17,6 +18,8 @@ pub struct YtDlp {
     stamp: PathBuf,
     /// Runs share it; an update takes it alone so no run sees a half-written copy.
     lock: RwLock<()>,
+    /// When a run last started or ended, or the app started.
+    used: Mutex<Instant>,
     /// yt-dlp's cache. It finds no home folder on Android and would cache
     /// nothing, fetching YouTube's player (3 MB) and working out its
     /// signature code again for every song.
@@ -58,6 +61,7 @@ impl YtDlp {
             app,
             stamp: bin_dir.join("ytdlp-checked"),
             lock: RwLock::new(()),
+            used: Mutex::new(Instant::now()),
             cache_dir: bin_dir.join("ytdlp-cache"),
             plugin_dir: install_plugin(&bin_dir),
             worker: install_worker(&bin_dir),
@@ -153,7 +157,20 @@ impl YtDlp {
             .ok_or_else(|| "yt-dlp does not run on this phone".to_string())
     }
 
+    /// How long no song has been looked up (nor the app started).
+    pub fn quiet_for(&self) -> Duration {
+        self.used.lock().unwrap().elapsed()
+    }
+
     pub(super) async fn run_json(&self, args: &[&str]) -> Result<Value, String> {
+        let used = || *self.used.lock().unwrap() = Instant::now();
+        used();
+        let out = self.run_json_now(args).await;
+        used();
+        out
+    }
+
+    async fn run_json_now(&self, args: &[&str]) -> Result<Value, String> {
         let _guard = self.lock.read().await;
         let cache_dir = self.cache_dir.to_string_lossy();
         let plugins = self.plugin_dir.as_deref().map(|d| ["--plugin-dirs", d]);

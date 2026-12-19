@@ -420,3 +420,46 @@ test("Previous after smart shuffle adds or takes out suggestions goes back to th
   p.prev();
   assert.equal(p.current?.title, "G");
 });
+
+test("songs queued by hand stay next after Previous, as in Spotify", () => {
+  const p = new Player();
+  p.playList(["A", "B", "C", "D"].map(song), 1);
+  p.addToQueue(song("Q1"));
+  p.addToQueue(song("Q2"));
+  p.prev(false);
+  assert.equal(p.current?.title, "A");
+  assert.deepEqual(ids(p), ["A", "Q1", "Q2", "B", "C", "D"]);
+  p.next();
+  assert.equal(p.current?.title, "Q1");
+  assert.ok(!p.isQueued(p.index + 1) || p.queue[p.index + 1].title === "Q2");
+});
+
+test("tapping a song further on or back keeps the queued songs next", () => {
+  const p = new Player();
+  p.playList(["A", "B", "C", "D", "E"].map(song), 0);
+  p.playNext(song("Q"));
+  assert.deepEqual(ids(p), ["A", "Q", "B", "C", "D", "E"]);
+  p.jump(5);
+  assert.equal(p.current?.title, "E");
+  assert.deepEqual(ids(p), ["A", "B", "C", "D", "E", "Q"]);
+  p.jump(1);
+  assert.equal(p.current?.title, "B");
+  assert.deepEqual(ids(p), ["A", "B", "Q", "C", "D", "E"]);
+  // Previous still goes back through the songs played, wherever they went.
+  p.prev(false);
+  assert.equal(p.current?.title, "E");
+  p.prev(false);
+  assert.equal(p.current?.title, "A");
+});
+
+test("tapping a queued song plays it and the other queued songs follow", () => {
+  const p = new Player();
+  p.playList(["A", "B", "C"].map(song), 0);
+  p.addToQueue(song("Q1"));
+  p.addToQueue(song("Q2"));
+  p.prev(false);
+  p.jump(ids(p).indexOf("Q2"));
+  assert.equal(p.current?.title, "Q2");
+  assert.equal(p.queue[p.index + 1].title, "Q1");
+  assert.ok(p.isQueued(p.index + 1));
+});

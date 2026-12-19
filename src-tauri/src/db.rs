@@ -192,6 +192,18 @@ pub fn tracks(conn: &Connection, query: Option<&str>) -> rusqlite::Result<Vec<Tr
     }
 }
 
+/// Library songs by `artist` (exactly; "" is songs without one), on
+/// `album`, or both, in the library's order.
+pub fn tracks_by(conn: &Connection, artist: Option<&str>, album: Option<&str>) -> rusqlite::Result<Vec<Track>> {
+    let mut stmt = conn.prepare(
+        "SELECT t.id, t.title, t.artist, t.album, t.duration, t.has_cover FROM tracks t \
+         WHERE (?1 IS NULL OR coalesce(t.artist, '') = ?1) AND (?2 IS NULL OR t.album = ?2) \
+         ORDER BY t.artist COLLATE NOCASE, t.album COLLATE NOCASE, t.title COLLATE NOCASE",
+    )?;
+    let rows = stmt.query_map(params![artist, album], row_to_track)?;
+    rows.collect()
+}
+
 /// The best `limit` library songs for a search, or none when it has no
 /// words to look for.
 pub fn search_tracks(conn: &Connection, query: &str, limit: usize) -> rusqlite::Result<Vec<Track>> {
@@ -400,18 +412,37 @@ pub fn set_playlist_tracks(conn: &Connection, id: i64, tracks: &[Track]) -> rusq
 }
 
 /// Appends songs not already in the playlist. Returns how many were added.
+/// Only the new songs are written, after the last place in use, so adding to
+/// a long playlist doesn't rewrite it.
 pub fn add_to_playlist(conn: &Connection, id: i64, tracks: &[Track]) -> rusqlite::Result<usize> {
-    let Some(mut list) = playlist(conn, id)? else { return Ok(0) };
-    let before = list.tracks.len();
-    for t in tracks {
-        if !list.tracks.iter().any(|x| x.id == t.id) {
-            list.tracks.push(t.clone());
+    let tx = conn.unchecked_transaction()?;
+    if tx.query_row("SELECT 1 FROM playlists WHERE id = ?1", params![id], |_| Ok(())).optional()?.is_none() {
+        return Ok(0);
+    }
+    let mut have = std::collections::HashSet::new();
+    {
+        let mut stmt = tx.prepare("SELECT json_extract(data, '$.id') FROM playlist_tracks WHERE playlist_id = ?1")?;
+        for row in stmt.query_map(params![id], |r| r.get::<_, Option<String>>(0))? {
+            have.extend(row?);
         }
     }
-    let added = list.tracks.len() - before;
-    if added > 0 {
-        set_playlist_tracks(conn, id, &list.tracks)?;
+    let mut next: i64 = tx.query_row(
+        "SELECT coalesce(max(position) + 1, 0) FROM playlist_tracks WHERE playlist_id = ?1",
+        params![id],
+        |r| r.get(0),
+    )?;
+    let mut added = 0;
+    {
+        let mut insert = tx.prepare("INSERT INTO playlist_tracks(playlist_id, position, data) VALUES (?1, ?2, ?3)")?;
+        for t in tracks {
+            if have.insert(t.id.clone()) {
+                insert.execute(params![id, next, serde_json::to_string(t).unwrap_or_default()])?;
+                next += 1;
+                added += 1;
+            }
+        }
     }
+    tx.commit()?;
     Ok(added)
 }
 
@@ -655,6 +686,64 @@ mod tests {
         // Old misses are looked up again.
         conn.execute("UPDATE lyrics SET fetched_at = 0 WHERE id = 'yt:b'", []).unwrap();
         assert_eq!(cached_lyrics(&conn, "yt:b").unwrap(), None);
+    }
+
+    #[test]
+    fn library_songs_by_artist_or_album() {
+        let conn = memory_db();
+        for (i, (title, artist, album)) in [
+            ("a1", Some("Ana"), Some("One")),
+            ("a2", Some("Ana"), Some("Two")),
+            ("b1", Some("Bo"), Some("One")),
+            ("n1", None, Some("One")),
+            ("n2", Some("Ana"), None),
+            ("é", Some("Éa"), Some("Été")),
+        ]
+        .iter()
+        .enumerate()
+        {
+            conn.execute(
+                "INSERT INTO tracks(path, folder, title, artist, album, mtime) VALUES (?1, 'f', ?2, ?3, ?4, 0)",
+                params![i.to_string(), title, artist, album],
+            )
+            .unwrap();
+        }
+        let titles = |artist: Option<&str>, album: Option<&str>| -> Vec<String> {
+            tracks_by(&conn, artist, album).unwrap().into_iter().map(|t| t.title).collect()
+        };
+        // The same songs the pages used to pick out of the whole library.
+        let all = tracks(&conn, None).unwrap();
+        let picked = |f: &dyn Fn(&Track) -> bool| -> Vec<String> { all.iter().filter(|t| f(t)).map(|t| t.title.clone()).collect() };
+        assert_eq!(titles(Some("Ana"), None), picked(&|t| t.artist == "Ana"));
+        assert_eq!(titles(None, Some("One")), picked(&|t| t.album.as_deref() == Some("One")));
+        assert_eq!(titles(Some("Bo"), Some("One")), ["b1"]);
+        assert_eq!(titles(Some(""), None), ["n1"]);
+        assert_eq!(titles(Some("Éa"), Some("Été")), ["é"]);
+        assert_eq!(titles(Some("Ana"), None), ["n2", "a1", "a2"]);
+    }
+
+    #[test]
+    fn adding_to_a_long_playlist_writes_only_the_new_songs() {
+        let conn = memory_db();
+        let song = |id: String| Track { id, ..Default::default() };
+        let all: Vec<Track> = (0..10_000).map(|i| song(format!("yt:{i}"))).collect();
+        let id = create_playlist(&conn, "Big", None, &all).unwrap();
+        let before = conn.total_changes();
+        assert_eq!(add_to_playlist(&conn, id, &[song("yt:new".into())]).unwrap(), 1);
+        assert_eq!(conn.total_changes() - before, 1);
+        // Songs already there, or twice in what's added, go in once.
+        let more = [song("yt:5".into()), song("yt:x".into()), song("yt:x".into()), song("yt:y".into())];
+        assert_eq!(add_to_playlist(&conn, id, &more).unwrap(), 2);
+        let list = playlist(&conn, id).unwrap().unwrap();
+        assert_eq!(list.tracks.len(), 10_003);
+        let last: Vec<&str> = list.tracks[9_999..].iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(last, ["yt:9999", "yt:new", "yt:x", "yt:y"]);
+        // After a gap in the places, new songs still go last.
+        conn.execute("DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND position = 10000", params![id]).unwrap();
+        assert_eq!(add_to_playlist(&conn, id, &[song("yt:z".into())]).unwrap(), 1);
+        assert_eq!(playlist(&conn, id).unwrap().unwrap().tracks.last().unwrap().id, "yt:z");
+        // No such playlist.
+        assert_eq!(add_to_playlist(&conn, id + 1, &[song("yt:q".into())]).unwrap(), 0);
     }
 
     #[test]

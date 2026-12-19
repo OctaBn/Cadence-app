@@ -109,6 +109,12 @@ pub async fn ytdlp_update(state: State<'_, AppState>) -> CmdResult<ytdlp::Status
     Ok(state.ytdlp.status().await)
 }
 
+/// Library songs by an artist, on an album, or both (a local artist or album page).
+#[tauri::command]
+pub fn library_songs_by(state: State<'_, AppState>, artist: Option<String>, album: Option<String>) -> CmdResult<Vec<Track>> {
+    db::tracks_by(&state.db.lock().unwrap(), artist.as_deref(), album.as_deref()).map_err(db_err)
+}
+
 #[tauri::command]
 pub fn library_tracks(state: State<'_, AppState>, query: Option<String>, limit: Option<usize>) -> CmdResult<Vec<Track>> {
     let conn = state.db.lock().unwrap();
@@ -803,10 +809,11 @@ pub fn podcasts_followed(state: State<'_, AppState>) -> CmdResult<Vec<podcasts::
     podcasts::followed(&state.db.lock().unwrap()).map_err(db_err)
 }
 
-/// Episodes being listened to, then new ones from followed shows.
+/// Episodes being listened to, then new ones from followed shows; with
+/// `refresh` (the default), after reading the feeds that are due.
 #[tauri::command]
-pub async fn podcast_new_episodes(state: State<'_, AppState>) -> CmdResult<Vec<podcasts::EpisodeView>> {
-    podcasts::new_episodes(&state.db, &state.http).await
+pub async fn podcast_new_episodes(state: State<'_, AppState>, refresh: Option<bool>) -> CmdResult<Vec<podcasts::EpisodeView>> {
+    podcasts::new_episodes(&state.db, &state.http, refresh.unwrap_or(true)).await
 }
 
 #[derive(Serialize)]

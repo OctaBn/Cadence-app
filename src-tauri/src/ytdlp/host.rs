@@ -2,6 +2,7 @@
 //! the phone (`android`). This stand-in lets the rest of the code build there.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use serde_json::Value;
 use tauri::AppHandle;
@@ -21,6 +22,10 @@ impl YtDlp {
 
     pub fn update_due(&self) -> bool {
         false
+    }
+
+    pub fn quiet_for(&self) -> Duration {
+        Duration::MAX
     }
 
     pub async fn update(&self, _http: &reqwest::Client) -> Result<Option<String>, String> {

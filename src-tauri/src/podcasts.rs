@@ -511,9 +511,12 @@ pub fn followed(conn: &Connection) -> rusqlite::Result<Vec<Show>> {
 }
 
 /// Home's "New episodes": episodes being listened to, then new ones from
-/// followed shows not heard yet. Feeds not read for a while are read first.
-pub async fn new_episodes(conn: &Mutex<Connection>, http: &reqwest::Client) -> Result<Vec<EpisodeView>, String> {
-    let due: Vec<Show> = {
+/// followed shows not heard yet. With `read_feeds`, feeds not read for a
+/// while are read first; without, it answers at once from what's saved.
+pub async fn new_episodes(conn: &Mutex<Connection>, http: &reqwest::Client, read_feeds: bool) -> Result<Vec<EpisodeView>, String> {
+    let due: Vec<Show> = if !read_feeds {
+        Vec::new()
+    } else {
         let db = conn.lock().unwrap();
         let mut stmt = db
             .prepare("SELECT data FROM podcasts WHERE followed_at IS NOT NULL AND checked_at < ?1")

@@ -53,6 +53,31 @@ struct Inner {
     cancelled: HashSet<String>,
 }
 
+impl Inner {
+    /// Queues the songs and episodes that aren't saved, queued or downloading
+    /// yet, in order, and returns them as the page should list them.
+    fn queue_new(&mut self, tracks: Vec<Track>, quality: Quality) -> Vec<Item> {
+        // Built once, so queueing a long playlist doesn't search for each song.
+        let mut known: HashSet<String> = self
+            .saved
+            .iter()
+            .map(|s| s.track.id.clone())
+            .chain(self.queue.iter().map(|(t, _)| t.id.clone()))
+            .chain(self.active.iter().map(|a| a.track.id.clone()))
+            .collect();
+        let mut queued = Vec::new();
+        for track in tracks {
+            if (video_id(&track).is_none() && episode_id(&track).is_none()) || !known.insert(track.id.clone()) {
+                continue;
+            }
+            self.cancelled.remove(&track.id);
+            queued.push(Item::new(track.clone(), "queued"));
+            self.queue.push_back((track, quality));
+        }
+        queued
+    }
+}
+
 pub struct Downloads {
     dir: PathBuf,
     inner: Mutex<Inner>,
@@ -160,19 +185,12 @@ impl Downloads {
     /// yet. Returns how many.
     pub fn add(&self, app: &AppHandle, tracks: Vec<Track>, quality: Quality) -> usize {
         let mut inner = self.inner.lock().unwrap();
-        let mut added = 0;
-        for track in tracks {
-            let id = track.id.as_str();
-            let known = inner.saved.iter().any(|s| s.track.id == id)
-                || inner.queue.iter().any(|(t, _)| t.id == id)
-                || inner.active.as_ref().is_some_and(|a| a.track.id == id);
-            if known || (video_id(&track).is_none() && episode_id(&track).is_none()) {
-                continue;
-            }
-            inner.cancelled.remove(id);
-            let _ = app.emit("download", Item::new(track.clone(), "queued"));
-            inner.queue.push_back((track, quality));
-            added += 1;
+        let queued = inner.queue_new(tracks, quality);
+        let added = queued.len();
+        // One event for the lot (Download all can queue hundreds), sent before
+        // the worker can take the first, so the page sees them in order.
+        if added > 0 {
+            let _ = app.emit("downloads-queued", &queued);
         }
         drop(inner);
         if added > 0 {
@@ -434,6 +452,27 @@ async fn save_extras(app: AppHandle, track: Track) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queueing_a_long_playlist_skips_what_is_known() {
+        let mut inner = Inner::default();
+        inner.saved.push(Saved { track: track("yt:saved00001"), path: PathBuf::from("x"), size: 1 });
+        inner.active = Some(Item::new(track("yt:active0001"), "downloading"));
+        let mut tracks: Vec<Track> = (0..1000).map(|i| track(&format!("yt:{i:011}"))).collect();
+        // Doubles, songs already saved or downloading, and a local file.
+        tracks.extend((0..200).map(|i| track(&format!("yt:{i:011}"))));
+        tracks.push(track("yt:saved00001"));
+        tracks.push(track("yt:active0001"));
+        tracks.push(track("local:7"));
+        let queued = inner.queue_new(tracks, Quality::Normal);
+        assert_eq!(queued.len(), 1000);
+        assert_eq!(inner.queue.len(), 1000);
+        assert_eq!(queued[0].track.id, "yt:00000000000");
+        assert_eq!(queued[999].track.id, "yt:00000000999");
+        assert!(queued.iter().all(|i| i.state == "queued"));
+        // Asking again adds nothing.
+        assert!(inner.queue_new(vec![track("yt:00000000005")], Quality::Normal).is_empty());
+    }
 
     fn track(id: &str) -> Track {
         Track {

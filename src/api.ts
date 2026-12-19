@@ -264,7 +264,8 @@ export const api = {
   podcastFollow: (id: string, follow: boolean) => invoke<void>("podcast_follow", { id, follow }),
   podcastsFollowed: () => invoke<Show[]>("podcasts_followed"),
   /** Episodes being listened to, then new ones from followed podcasts. */
-  podcastNewEpisodes: () => invoke<Episode[]>("podcast_new_episodes"),
+  /** With `refresh`, after reading the followed shows' feeds that are due. */
+  podcastNewEpisodes: (refresh: boolean) => invoke<Episode[]>("podcast_new_episodes", { refresh }),
   podcastProgress: (id: string, position: number, played: boolean) => invoke<void>("podcast_progress", { id, position, played }),
   /** Where an episode was left off, if Cadence knows the episode. */
   podcastSpot: (id: string) => invoke<{ position: number; played: boolean } | null>("podcast_spot", { id }),
@@ -281,6 +282,8 @@ export const api = {
   mediaState: (state: MediaState) => invoke<void>("media_state", { state }),
   ytdlpInstall: () => invoke<YtDlpStatus>("ytdlp_install"),
   ytdlpUpdate: () => invoke<YtDlpStatus>("ytdlp_update"),
+  /** Library songs by `artist` ("" for none), on `album`, or both. */
+  librarySongsBy: (artist: string | null, album: string | null) => invoke<Track[]>("library_songs_by", { artist, album }),
   /** With `limit`, only the best few songs for `query`. */
   libraryTracks: (query?: string, limit?: number) => invoke<Track[]>("library_tracks", { query: query || null, limit: limit ?? null }),
   libraryCount: () => invoke<number>("library_count"),

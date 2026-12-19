@@ -2282,6 +2282,24 @@ function onDownload(item: DownloadItem) {
   else renderDownloads();
 }
 
+/** Songs queued at once (Download all): like `onDownload` for each, but the
+ *  page is brought up to date once. */
+function onDownloadsQueued(items: DownloadItem[]) {
+  const ids = new Set(items.map((d) => d.track.id));
+  for (const d of items) downloads.set(d.track.id, d);
+  document.querySelectorAll<HTMLElement>(".track[data-id] .dl-slot").forEach((slot) => {
+    const id = slot.closest<HTMLElement>(".track")!.dataset.id!;
+    if (ids.has(id)) slot.innerHTML = downloadBadge(id);
+  });
+  if (items.some((d) => isEpisode(d.track))) refreshEpisodeRows();
+  updateDownloadLiked();
+  updateDlChip();
+  const note = document.querySelector("#open-downloads small");
+  if (note) note.textContent = downloadsNote();
+  if (player.current && ids.has(player.current.id)) updateNowExtras();
+  if (view === "downloads") renderDownloads();
+}
+
 function updatePendingRow(row: HTMLElement, d: DownloadItem) {
   const pct = d.total ? (d.done / d.total) * 100 : 0;
   row.querySelector<HTMLElement>(".dl-bar > div")!.style.width = `${pct}%`;
@@ -2670,7 +2688,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
     };
   }
   if (p.kind === "localAlbum") {
-    const tracks = (await api.libraryTracks()).filter((t) => t.album === p.album && (!p.artist || t.artist === p.artist));
+    const tracks = await api.librarySongsBy(p.artist || null, p.album);
     const meta = [linked(p.artist, p.artist ? `lartist:${p.artist}` : null), "In your library", count(tracks.length, "song"), totalTime(tracks)];
     return {
       markup: hero({ art: artUrl(tracks[0]), fallback: "album", label: "Album", title: p.album, meta: meta.filter(Boolean).join(" · "), tracks }) + albumList,
@@ -2681,7 +2699,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
     };
   }
   if (p.kind === "localArtist") {
-    const tracks = (await api.libraryTracks()).filter((t) => t.artist === p.artist);
+    const tracks = await api.librarySongsBy(p.artist, null);
     const albums = new Map<string, Track>();
     for (const t of tracks) if (t.album && !albums.has(t.album)) albums.set(t.album, t);
     const albumCards = [...albums.values()].map((t) => ({ target: albumTarget(t)!, art: artUrl(t), title: t.album! }));
@@ -3620,6 +3638,44 @@ async function makeDiscover(): Promise<Track[] | null> {
   return shuffled(picks);
 }
 
+/** Runs at most `n` of the jobs given to it at once, in the order given. */
+function limiter(n: number) {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return <T>(job: () => Promise<T>): Promise<T> =>
+    new Promise<T>((resolve, reject) => {
+      const start = () => {
+        running++;
+        Promise.resolve()
+          .then(job)
+          .then(resolve, reject)
+          .finally(() => (running--, waiting.shift()?.()));
+      };
+      if (running < n) start();
+      else waiting.push(start);
+    });
+}
+
+/** Home's lookups in the background (Release Radar, New from artists you
+ *  follow): a few at a time, so what you tap isn't kept waiting. */
+const homeLookup = limiter(6);
+const homeArtists = new Map<string, Promise<Artist>>();
+
+/** An artist's page for Home: asked once when both lists want it, and kept
+ *  ten minutes. A failed lookup is tried again the next time. */
+function homeArtist(id: string): Promise<Artist> {
+  let page = homeArtists.get(id);
+  if (!page) {
+    page = homeLookup(() => api.artist(id));
+    homeArtists.set(id, page);
+    page.then(
+      () => setTimeout(() => homeArtists.delete(id), 10 * 60_000),
+      () => homeArtists.delete(id),
+    );
+  }
+  return page;
+}
+
 /**
  * New songs from the artists you follow and the ones you play most this
  * month: singles whole, an album's first two songs; thirty at most.
@@ -3629,7 +3685,7 @@ async function makeRadar(): Promise<Track[] | null> {
   const artists = new Map<string, string>();
   for (const a of stats?.artists ?? []) if (a.id) artists.set(a.id, a.name);
   for (const a of following.slice(0, 20)) artists.set(a.id, a.name);
-  const pages = await Promise.all([...artists.keys()].slice(0, 30).map((id) => api.artist(id).catch(() => null)));
+  const pages = await Promise.all([...artists.keys()].slice(0, 30).map((id) => homeArtist(id).catch(() => null)));
   if (pages.every((p) => !p)) return null;
   const year = new Date().getFullYear();
   const seen = new Set(weekly.seen);
@@ -3647,7 +3703,7 @@ async function makeRadar(): Promise<Track[] | null> {
     ...shuffled(unseen.filter((r) => !thisYear(r))),
     ...shuffled(newest.filter((r) => !unseen.some((u) => u.id === r.id))),
   ];
-  const albums = await Promise.all(fresh.slice(0, 20).map((r) => api.album(r.id).catch(() => null)));
+  const albums = await Promise.all(fresh.slice(0, 20).map((r) => homeLookup(() => api.album(r.id)).catch(() => null)));
   if (fresh.length && albums.every((a) => !a)) return null;
   const lists = albums.map((a) => (a ? (a.subtitle.startsWith("Album") ? a.tracks.slice(0, 2) : a.tracks).filter((t) => !player.hidden.has(t.id)) : []));
   // A song from each release in turn, so one album doesn't fill it.
@@ -3900,7 +3956,7 @@ async function renderNewReleases() {
   const thisYear = new Date().getFullYear();
   const lists = await Promise.all(
     artists.map((a) =>
-      api.artist(a.id).then(
+      homeArtist(a.id).then(
         (page) => [...page.singles, ...page.albums].filter((r) => Number(r.year) >= thisYear - 1).map((r) => ({ ...r, by: a.name })),
         () => null,
       ),
@@ -4127,15 +4183,24 @@ function showEpisodeControls(on: boolean) {
   }
 }
 
-/** Home: episodes being listened to, then new ones from followed podcasts. */
+/**
+ * Home: episodes being listened to, then new ones from followed podcasts.
+ * What's saved shows at once; the row changes if reading the feeds that are
+ * due (every six hours) brings anything new.
+ */
 async function renderNewEpisodes() {
-  const eps = await api.podcastNewEpisodes().catch(() => [] as Episode[]);
-  const el = document.getElementById("home-episodes");
-  if (!el) return;
-  learn(eps);
-  if (!eps.length) return void (el.innerHTML = "");
-  el.innerHTML = `<section class="page-section"><h2>Your episodes</h2><div class="episode-list" id="home-ep-list"></div></section>`;
-  mountEpisodes($("#home-ep-list"), eps.slice(0, 6), true);
+  const draw = (eps: Episode[]) => {
+    const el = document.getElementById("home-episodes");
+    if (!el) return;
+    learn(eps);
+    if (!eps.length) return void (el.innerHTML = "");
+    el.innerHTML = `<section class="page-section"><h2>Your episodes</h2><div class="episode-list" id="home-ep-list"></div></section>`;
+    mountEpisodes($("#home-ep-list"), eps.slice(0, 6), true);
+  };
+  const saved = await api.podcastNewEpisodes(false).catch(() => [] as Episode[]);
+  draw(saved);
+  const fresh = await api.podcastNewEpisodes(true).catch(() => null);
+  if (fresh && JSON.stringify(fresh.slice(0, 6)) !== JSON.stringify(saved.slice(0, 6))) draw(fresh);
 }
 
 // ---- sharing --------------------------------------------------------------------
@@ -4407,7 +4472,7 @@ async function restoreBackup() {
   const when = new Date(s.createdAt * 1000).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const ok = await confirmBox({
     title: "Restore this backup?",
-    body: `It's from ${esc(when)} and has ${backupContents(s)}.</p><p>It replaces your current playlists, liked songs, library list and settings. What you have now is saved first, so you can go back to it. Downloaded songs that aren't on this phone need downloading again.`,
+    body: `It's from ${esc(when)} and has ${backupContents(s)}.</p><p>It replaces your current playlists, liked songs, library list and settings, and adds its podcasts to the ones you follow. What you have now is saved first, so you can go back to it. Downloaded songs that aren't on this phone need downloading again.`,
     ok: "Restore",
     danger: true,
   });
@@ -5658,6 +5723,7 @@ async function boot() {
   });
 
   await listen<DownloadItem>("download", (e) => onDownload(e.payload));
+  await listen<DownloadItem[]>("downloads-queued", (e) => onDownloadsQueued(e.payload));
 
   try {
     for (const t of await api.likedList()) liked.set(t.id, t);

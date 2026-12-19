@@ -189,14 +189,7 @@ pub async fn cached_image(state: &AppState, url: &str) -> Result<Vec<u8>, Fail> 
 
 /// A cover from the disk cache, fetched first if needed, from any host.
 async fn cached_fetch(state: &AppState, url: &str) -> Result<Vec<u8>, Fail> {
-    let path = state.image_cache.path_for(url);
-    if let Ok(bytes) = tokio::fs::read(&path).await {
-        return Ok(bytes);
-    }
-    let _slot = state.image_cache.fetch_slots.acquire().await;
-    let bytes = fetch_image(&state.http, url).await?;
-    let _ = tokio::fs::write(&path, &bytes).await;
-    Ok(bytes)
+    state.image_cache.get(url, || fetch_image(&state.http, url)).await
 }
 
 async fn fetch_image(http: &reqwest::Client, url: &str) -> Result<Vec<u8>, Fail> {
@@ -226,6 +219,9 @@ fn sniff_image(bytes: &[u8]) -> &'static str {
 pub struct ImageCache {
     dir: std::path::PathBuf,
     fetch_slots: tokio::sync::Semaphore,
+    /// Covers being fetched: whoever asks for one meanwhile waits for that
+    /// fetch instead of starting another.
+    fetching: Mutex<HashMap<std::path::PathBuf, Arc<tokio::sync::Mutex<()>>>>,
 }
 
 impl ImageCache {
@@ -237,7 +233,47 @@ impl ImageCache {
         Self {
             dir,
             fetch_slots: tokio::sync::Semaphore::new(6),
+            fetching: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The cover at `url` from disk, or from `fetch` (once, however many ask
+    /// at the same time), saved whole before anyone reads it. A failed fetch
+    /// saves nothing, so the next ask tries again.
+    pub async fn get<F, Fut>(&self, url: &str, fetch: F) -> Result<Vec<u8>, Fail>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Vec<u8>, Fail>>,
+    {
+        let path = self.path_for(url);
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            return Ok(bytes);
+        }
+        let turn = self.fetching.lock().unwrap().entry(path.clone()).or_default().clone();
+        let _turn = turn.lock().await;
+        // Fetched while this one waited.
+        if let Ok(bytes) = tokio::fs::read(&path).await {
+            return Ok(bytes);
+        }
+        let result = async {
+            let _slot = self.fetch_slots.acquire().await;
+            let bytes = fetch().await?;
+            // Named for this fetch alone, should another run alongside.
+            static FETCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let part = path.with_extension(format!("{}.part", FETCHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
+            if tokio::fs::write(&part, &bytes).await.is_ok() && tokio::fs::rename(&part, &path).await.is_err() {
+                let _ = tokio::fs::remove_file(&part).await;
+            }
+            Ok(bytes)
+        }
+        .await;
+        // Unless a newer fetch of the same cover took the place meanwhile.
+        let mut fetching = self.fetching.lock().unwrap();
+        if fetching.get(&path).is_some_and(|t| Arc::ptr_eq(t, &turn)) {
+            fetching.remove(&path);
+        }
+        drop(fetching);
+        result
     }
 
     pub fn path_for(&self, url: &str) -> std::path::PathBuf {
@@ -513,4 +549,49 @@ async fn serve_cover(state: &AppState, id: i64) -> Result<Response<Vec<u8>>, Fai
         .header(header::CACHE_CONTROL, "max-age=86400")
         .body(cover.0)
         .unwrap())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadence-covers-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    #[test]
+    fn ten_asks_for_one_new_cover_fetch_it_once() {
+        let dir = temp_dir("once");
+        let cache = ImageCache::new(dir.clone());
+        let fetches = AtomicUsize::new(0);
+        let ask = || {
+            cache.get("https://i.ytimg.com/a.jpg", || async {
+                fetches.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                Ok(b"cover".to_vec())
+            })
+        };
+        let all = tauri::async_runtime::block_on(futures_util::future::join_all((0..10).map(|_| ask())));
+        assert!(all.iter().all(|r| r.as_deref() == Ok(&b"cover"[..])));
+        assert_eq!(fetches.load(Ordering::SeqCst), 1);
+        // Saved whole, with nothing left over.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_fetch_is_tried_again() {
+        let dir = temp_dir("again");
+        let cache = ImageCache::new(dir.clone());
+        let get = |result: Result<Vec<u8>, Fail>| {
+            tauri::async_runtime::block_on(cache.get("https://i.ytimg.com/b.jpg", || async { result }))
+        };
+        assert!(get(Err((StatusCode::BAD_GATEWAY, "down".to_string()))).is_err());
+        let again = get(Ok(b"b".to_vec()));
+        assert_eq!(again.as_deref(), Ok(&b"b"[..]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

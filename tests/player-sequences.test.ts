@@ -68,11 +68,18 @@ function run(seed: number) {
   /** Model moves to queue place `i`, remembering the song left behind. */
   const go = (i: number, remember = true) => {
     if (remember && m.index >= 0 && m.index !== i) m.history.push(current());
-    // The queue is a row of places: going back, or jumping, leaves songs
-    // queued by hand where they were rather than next (an open question).
-    if (i !== m.index + 1) m.manualKnown = false;
-    m.index = i;
-    m.manual = m.manual.filter((t) => t !== current());
+    const target = m.queue[i];
+    m.manual = m.manual.filter((t) => t !== target);
+    if (!m.manualKnown) {
+      // Which songs count as queued is unknown after a drag: follow the player.
+      [m.queue, m.index] = [titles(), p.index];
+      return;
+    }
+    // Songs queued by hand that haven't played go right after the new song.
+    const rest = m.queue.filter((t) => !m.manual.includes(t));
+    m.index = rest.indexOf(target);
+    rest.splice(m.index + 1, 0, ...m.manual);
+    m.queue = rest;
   };
 
   try {

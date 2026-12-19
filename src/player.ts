@@ -652,6 +652,24 @@ export class Player extends EventTarget {
     })();
   }
 
+  /**
+   * As in Spotify, songs queued by hand that haven't played yet stay next
+   * wherever the queue goes (Previous, a tap further on or back): they move
+   * right after song `i`, in their order. Returns that song's new place.
+   */
+  private queuedAfter(i: number): number {
+    const waiting = this.queue.filter((t, at) => at !== i && this.queued.has(t));
+    if (waiting.every((t, n) => this.queue[i + 1 + n] === t)) return i;
+    const kept = this.keepHistory();
+    const rest = this.queue.filter((t, at) => at === i || !this.queued.has(t));
+    const at = this.queue.slice(0, i).filter((t) => !this.queued.has(t)).length;
+    rest.splice(at + 1, 0, ...waiting);
+    this.queue = rest;
+    kept();
+    // `load` saves the queue and tells the page.
+    return at;
+  }
+
   /** Call before rearranging the queue; the function it returns, called
    *  after, points Previous back at the same songs wherever they went. */
   private keepHistory() {
@@ -758,7 +776,7 @@ export class Player extends EventTarget {
     const track = this.queue[i];
     if (!track) return;
     if (remember && this.index >= 0 && this.index !== i) this.history.push(this.index);
-    this.index = i;
+    this.index = this.queuedAfter(i);
     // Each play of a song may get one second go (onError).
     this.retried = null;
     // Once it plays, a queued song is just part of the list.

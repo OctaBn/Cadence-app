@@ -14,6 +14,21 @@ use serde::Serialize;
 const MAGIC: &str = "cadence-backup-1";
 /// Tables copied back on restore, parents before children.
 const TABLES: &[&str] = &["folders", "tracks", "liked", "playlists", "playlist_tracks", "downloads", "lyrics", "plays"];
+
+/// Podcasts aren't replaced but added to: a show followed on either side
+/// stays followed, a finished episode stays finished, and each episode keeps
+/// the place it was heard at last.
+const MERGED: &[(&str, &str)] = &[
+    ("podcasts", "followed_at = coalesce(podcasts.followed_at, excluded.followed_at)"),
+    (
+        "episodes",
+        "played = max(episodes.played, excluded.played),
+         position = CASE WHEN coalesce(excluded.heard_at, 0) > coalesce(episodes.heard_at, 0)
+                    THEN excluded.position ELSE episodes.position END,
+         heard_at = CASE WHEN coalesce(excluded.heard_at, 0) > coalesce(episodes.heard_at, 0)
+                    THEN excluded.heard_at ELSE episodes.heard_at END",
+    ),
+];
 /// Safety copies made before a restore that are kept.
 const KEEP_SAFETY_COPIES: usize = 5;
 
@@ -128,14 +143,43 @@ fn columns(conn: &Connection, schema: &str, table: &str) -> rusqlite::Result<Vec
     rows.collect()
 }
 
-/// Replaces the data in `conn` with the backup's. A safety copy of the
-/// current data (with `current_settings`) goes into `safety_dir` first.
+/// Only the columns both sides know, quoted, so older and newer backups work.
+fn shared_columns(conn: &Connection, table: &str) -> rusqlite::Result<String> {
+    let theirs = columns(conn, "b", table)?;
+    let shared: Vec<String> = columns(conn, "main", table)?
+        .into_iter()
+        .filter(|c| theirs.contains(c))
+        .map(|c| format!("\"{c}\""))
+        .collect();
+    Ok(shared.join(", "))
+}
+
+/// Replaces the data in `conn` with the backup's (podcasts are added to,
+/// see `MERGED`). A safety copy of the current data (with
+/// `current_settings`) goes into `safety_dir` first; restoring that copy
+/// puts podcasts back exactly too, so a restore can be undone.
 /// Returns the backup's summary and its settings for the page to apply.
 pub fn restore(conn: &Connection, path: &Path, safety_dir: &Path, current_settings: &str) -> Res<(Summary, String, PathBuf)> {
     let (summary, settings) = peek(path)?;
+    let undo = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .and_then(|c| meta(&c, "safety"))
+        .map_err(err)?
+        .is_some();
     std::fs::create_dir_all(safety_dir).map_err(err)?;
-    let safety = safety_dir.join(format!("before-restore-{}.cadence-backup", now_secs()));
+    // Two restores in one second mustn't share a name (the second could be
+    // restoring the first's copy).
+    let stamp = now_secs();
+    let mut safety = safety_dir.join(format!("before-restore-{stamp}.cadence-backup"));
+    for n in 1.. {
+        if !safety.exists() {
+            break;
+        }
+        safety = safety_dir.join(format!("before-restore-{stamp}-{n}.cadence-backup"));
+    }
     create(conn, &safety, current_settings)?;
+    Connection::open(&safety)
+        .and_then(|c| c.execute("INSERT INTO backup_meta(key, value) VALUES ('safety', '1')", []))
+        .map_err(err)?;
     prune(safety_dir);
 
     conn.execute("ATTACH DATABASE ?1 AS b", params![path.to_string_lossy()]).map_err(err)?;
@@ -146,15 +190,22 @@ pub fn restore(conn: &Connection, path: &Path, safety_dir: &Path, current_settin
             if !table_exists(&tx, "b", table)? {
                 continue;
             }
-            // Only columns both sides know, so older and newer backups work.
-            let theirs = columns(&tx, "b", table)?;
-            let shared: Vec<String> = columns(&tx, "main", table)?
-                .into_iter()
-                .filter(|c| theirs.contains(c))
-                .map(|c| format!("\"{c}\""))
-                .collect();
-            let list = shared.join(", ");
+            let list = shared_columns(&tx, table)?;
             tx.execute(&format!("INSERT INTO main.{table} ({list}) SELECT {list} FROM b.{table}"), [])?;
+        }
+        for (table, merge) in MERGED {
+            if !table_exists(&tx, "b", table)? {
+                continue;
+            }
+            if undo {
+                tx.execute(&format!("DELETE FROM main.{table}"), [])?;
+            }
+            let list = shared_columns(&tx, table)?;
+            // `WHERE true` tells SQLite the ON CONFLICT belongs to the INSERT.
+            tx.execute(
+                &format!("INSERT INTO main.{table} ({list}) SELECT {list} FROM b.{table} WHERE true ON CONFLICT(id) DO UPDATE SET {merge}"),
+                [],
+            )?;
         }
         tx.execute("INSERT INTO tracks_fts(tracks_fts) VALUES ('rebuild')", [])?;
         tx.commit()
@@ -334,40 +385,74 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// Today a restore leaves podcasts as they are on the phone: the backup's
-    /// followed shows and episode progress are not brought back. Whether they
-    /// should be is an open question (docs/claude-cadence-reliability.md).
     #[test]
-    fn restore_leaves_podcasts_as_they_are() {
+    fn restore_adds_the_backups_podcasts_to_the_phones() {
         let dir = temp_dir("pods");
         let conn = db::open(&dir.join("cadence.db")).unwrap();
         fill(&conn);
+        // The backup: two shows followed, one episode finished, two half heard.
         conn.execute_batch(
-            "INSERT INTO podcasts(id, data, followed_at) VALUES ('show1', '{}', 5);
-             INSERT INTO episodes(id, show_id, data, position) VALUES ('ep1', 'show1', '{}', 120.5);",
+            "INSERT INTO podcasts(id, data, followed_at) VALUES ('show1', '{}', 5), ('show3', '{}', 6);
+             INSERT INTO episodes(id, show_id, data, position, played, heard_at) VALUES
+               ('ep1', 'show1', '{}', 120.5, 0, 100),
+               ('ep3', 'show3', '{}', 0, 1, 50),
+               ('ep4', 'show1', '{}', 300, 0, 200);",
         )
         .unwrap();
         let file = dir.join("pods.cadence-backup");
         create(&conn, &file, "{}").unwrap();
 
-        // Meanwhile: a new show followed, the episode finished and another half heard.
+        // Meanwhile: show3 unfollowed and a new show followed; ep1 finished,
+        // ep3 replayed a little, ep4 dropped from the phone, ep2 half heard.
         conn.execute_batch(
-            "INSERT INTO podcasts(id, data, followed_at) VALUES ('show2', '{}', 9);
-             UPDATE episodes SET position = 0, played = 1 WHERE id = 'ep1';
-             INSERT INTO episodes(id, show_id, data, position) VALUES ('ep2', 'show2', '{}', 30);",
+            "UPDATE podcasts SET followed_at = NULL WHERE id = 'show3';
+             INSERT INTO podcasts(id, data, followed_at) VALUES ('show2', '{}', 9);
+             UPDATE episodes SET position = 0, played = 1, heard_at = 150 WHERE id = 'ep1';
+             UPDATE episodes SET position = 10, played = 0, heard_at = 160 WHERE id = 'ep3';
+             DELETE FROM episodes WHERE id = 'ep4';
+             INSERT INTO episodes(id, show_id, data, position, heard_at) VALUES ('ep2', 'show2', '{}', 30, 170);",
         )
         .unwrap();
-        let pods = |c: &Connection| contents(c).into_iter().filter(|(t, _)| t == "podcasts" || t == "episodes").collect::<Vec<_>>();
-        let now = pods(&conn);
         restore(&conn, &file, &dir.join("safety"), "{}").unwrap();
-        assert_eq!(pods(&conn), now);
+        let shows: Vec<(String, Option<i64>)> = conn
+            .prepare("SELECT id, followed_at FROM podcasts ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        // Nothing followed is dropped; a show followed in the backup is followed again.
+        assert_eq!(shows, [("show1".into(), Some(5)), ("show2".into(), Some(9)), ("show3".into(), Some(6))]);
+        let episodes: Vec<(String, f64, bool, Option<i64>)> = conn
+            .prepare("SELECT id, position, played, heard_at FROM episodes ORDER BY id").unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))).unwrap()
+            .collect::<Result<_, _>>().unwrap();
+        assert_eq!(
+            episodes,
+            [
+                // Finished on the phone since: stays finished.
+                ("ep1".into(), 0.0, true, Some(150)),
+                // Only on the phone: untouched.
+                ("ep2".into(), 30.0, false, Some(170)),
+                // Finished in the backup: stays finished, at the phone's later place.
+                ("ep3".into(), 10.0, true, Some(160)),
+                // Only in the backup: comes back with its place.
+                ("ep4".into(), 300.0, false, Some(200)),
+            ]
+        );
+        let pods = |c: &Connection| contents(c).into_iter().filter(|(t, _)| t == "podcasts" || t == "episodes").collect::<Vec<_>>();
+
+        // Going back with the safety copy puts podcasts back as they were.
+        conn.execute("DELETE FROM podcasts WHERE id = 'show3'", []).unwrap();
+        let before = pods(&conn);
+        let (_, _, safety) = restore(&conn, &file, &dir.join("safety"), "{}").unwrap();
+        assert_ne!(pods(&conn), before);
+        restore(&conn, &safety, &dir.join("safety"), "{}").unwrap();
+        assert_eq!(pods(&conn), before);
 
         // An older backup, from before podcasts, restores too.
         let old = dir.join("old.cadence-backup");
         create(&conn, &old, "{}").unwrap();
         Connection::open(&old).unwrap().execute_batch("DROP TABLE episodes; DROP TABLE podcasts;").unwrap();
         restore(&conn, &old, &dir.join("safety"), "{}").unwrap();
-        assert_eq!(pods(&conn), now);
+        assert_eq!(pods(&conn), before);
         drop(conn);
         std::fs::remove_dir_all(&dir).unwrap();
     }

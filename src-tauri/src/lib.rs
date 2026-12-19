@@ -135,11 +135,17 @@ pub fn run() {
             tauri::async_runtime::spawn(downloads::Downloads::run(app.handle().clone()));
 
             // Keep the managed yt-dlp current; YouTube breaks old releases.
+            // Songs can't be looked up while it updates (downloading the new
+            // copy, when there is one), so it waits for a quiet minute instead
+            // of holding up the first song after launch.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let state = handle.state::<AppState>();
                 if !state.ytdlp.update_due() {
                     return;
+                }
+                while state.ytdlp.quiet_for() < Duration::from_secs(60) {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
                 }
                 match state.ytdlp.update(&state.http).await {
                     Ok(Some(version)) => {
@@ -160,6 +166,7 @@ pub fn run() {
             commands::ytdlp_install,
             commands::ytdlp_update,
             commands::library_tracks,
+            commands::library_songs_by,
             commands::library_count,
             commands::music_import,
             commands::music_remove,

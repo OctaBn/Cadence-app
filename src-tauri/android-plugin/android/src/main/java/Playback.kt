@@ -70,7 +70,8 @@ object Playback {
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private var art: Bitmap? = null
-    private var artUrl: String? = null
+    /** Read by the cover loader too, to skip covers of songs skipped past. */
+    @Volatile private var artUrl: String? = null
     private var noisyRegistered = false
 
     fun send(command: String, arg: Double? = null) {
@@ -271,27 +272,46 @@ object Playback {
         artUrl = url
         if (url == null) return
         io.execute {
-            val bitmap = try {
+            // Skipped past while waiting its turn: nobody will see this cover.
+            if (artUrl != url) return@execute
+            val bytes = try {
                 if (url.startsWith("/")) {
                     // A path is one of the user's music files, with its cover inside.
-                    MusicFiles.cover(url)?.let { BitmapFactory.decodeByteArray(it, 0, it.size) }
+                    MusicFiles.cover(url)
                 } else {
                     val conn = URL(url).openConnection() as HttpURLConnection
                     conn.connectTimeout = 10_000
                     conn.readTimeout = 10_000
-                    conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                    conn.inputStream.use { it.readBytes() }
                 }
             } catch (e: Exception) {
                 null
             }
+            val cover = bytes?.let { scaledCover(it) }
             main.post {
                 // Only if the song hasn't changed in the meantime.
-                if (bitmap != null && artUrl == url) {
-                    art = Bitmap.createScaledBitmap(bitmap, 512, 512 * bitmap.height / bitmap.width.coerceAtLeast(1), true)
+                if (cover != null && artUrl == url) {
+                    art = cover
                     update(context, state, coverLoaded = true)
                 }
             }
         }
+    }
+
+    /**
+     * A cover 512 px wide, as the controls show it. Big pictures are decoded
+     * at a fraction of their size first, so the full one never sits in memory.
+     */
+    private fun scaledCover(bytes: ByteArray): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0) return null
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 512) sample *= 2
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
+        if (bitmap.width == 512) return bitmap
+        return Bitmap.createScaledBitmap(bitmap, 512, 512 * bitmap.height / bitmap.width.coerceAtLeast(1), true)
     }
 
     /** Pauses when wired headphones are unplugged or Bluetooth disconnects. */
