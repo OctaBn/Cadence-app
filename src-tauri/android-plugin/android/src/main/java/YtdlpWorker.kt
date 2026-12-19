@@ -99,7 +99,13 @@ internal object YtdlpWorker {
         worker = w
         Thread({ readReplies(w) }, "ytdlp-worker").start()
         // Python's own messages; reading them keeps the pipe from filling up.
-        Thread({ process.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) } }, "ytdlp-worker-err").start()
+        Thread({
+            try {
+                process.errorStream.bufferedReader().forEachLine { Log.d(TAG, it) }
+            } catch (e: IOException) {
+                // Stopping the worker during an update closes this pipe mid-read.
+            }
+        }, "ytdlp-worker-err").start()
         return w
     }
 

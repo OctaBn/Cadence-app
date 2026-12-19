@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/octavianbanarizatic-hub/Cadence-app/releases/latest"><b>Download for Android</b></a>
+  <a href="https://github.com/OctaBn/Cadence-app/releases/latest"><b>Download for Android</b></a>
   ·
   <a href="#features">Features</a>
   ·
@@ -78,7 +78,7 @@
 
 ### Android
 
-1. Download the latest `Cadence-x.y.z.apk` from [Releases](https://github.com/octavianbanarizatic-hub/Cadence-app/releases/latest).
+1. Download the latest `Cadence-x.y.z.apk` from [Releases](https://github.com/OctaBn/Cadence-app/releases/latest).
 2. Open it and allow your browser or file manager to install apps when Android asks.
 3. That's it. Cadence tells you when a new version is out and updates itself.
 
@@ -107,6 +107,8 @@ There's no server behind Cadence and no local web server either: the app streams
                                            widget, Android Auto, file import, backups,
                                            new release checks
 ```
+
+For playback and downloads, Cadence asks yt-dlp for the selected audio URL, request headers, file type and size when known.
 
 It's built with [Tauri 2](https://tauri.app): a Rust core and a plain TypeScript page, no framework.
 

@@ -5,7 +5,7 @@
 #   python worker.py <yt-dlp zip>
 #
 # Requests come on stdin and replies go to stdout, one JSON object per line:
-#   {"id": 1, "args": ["-j", ...]}  ->  {"id": 1, "code": 0, "out": "...", "err": "..."}
+#   {"id": 1, "args": ["--print", ...]}  ->  {"id": 1, "code": 0, "out": "...", "err": "..."}
 # Each request runs in its own thread, so a slow lookup doesn't hold up the
 # next song. "out" is what yt-dlp would have printed (its JSON) and "err" its
 # error messages. The worker quits when stdin closes (the app is gone) or
@@ -82,6 +82,8 @@ def main():
             ydl._out_files.out = out
             ydl._download_retcode = 0
             code = ydl.download(parsed.urls)
+            # Don't keep the last reply in memory while this instance is idle.
+            ydl._out_files.out = sys.stderr
             with lock:
                 # A couple per command line covers lookups running side by side.
                 if len(pool.setdefault(key, [])) < 2:

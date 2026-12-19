@@ -86,7 +86,13 @@ fn parse_output(success: bool, stdout: &[u8], stderr: &str) -> Result<Value, Str
 impl YtDlp {
     pub async fn resolve(&self, video_id: &str, quality: Quality) -> Result<Resolved, String> {
         let url = format!("https://www.youtube.com/watch?v={video_id}");
-        let info = self.run_json(&["-j", "--no-playlist", "-f", quality.format(), &url]).await?;
+        // Only the selected audio stream has to cross the Android bridge.
+        let fields = "%(.{url,http_headers,ext,filesize})j";
+        let info = self.run_json(&["--print", fields, "--no-playlist", "-f", quality.format(), &url]).await?;
+        Self::parse_stream(&info)
+    }
+
+    fn parse_stream(info: &Value) -> Result<Resolved, String> {
         let stream_url = info["url"].as_str().ok_or("no stream URL in yt-dlp output")?;
         let headers = info["http_headers"]
             .as_object()
@@ -170,6 +176,23 @@ impl YtDlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_selected_audio() {
+        let info = serde_json::json!({
+            "url": "audio", "ext": "webm", "filesize": 123,
+            "http_headers": { "User-Agent": "UA" }
+        });
+        let audio = YtDlp::parse_stream(&info).unwrap();
+        assert_eq!(audio.url, "audio");
+        assert_eq!(audio.mime, "audio/webm");
+        assert_eq!(audio.size, Some(123));
+        assert_eq!(audio.headers, vec![("User-Agent".into(), "UA".into())]);
+        let audio = YtDlp::parse_stream(&serde_json::json!({"url": "a", "ext": "m4a"})).unwrap();
+        assert_eq!(audio.mime, "audio/mp4");
+        assert!(audio.headers.is_empty() && audio.size.is_none());
+        assert!(YtDlp::parse_stream(&serde_json::json!({})).is_err());
+    }
 
     #[test]
     fn reads_output() {
