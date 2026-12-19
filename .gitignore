@@ -4,3 +4,18 @@ src-tauri/target/
 src-tauri/gen/schemas/
 # Android release signing key and its passwords (see README).
 .signing/
+
+# Local development notes, tooling and builds
+/.claude/
+/.codex/
+/CLAUDE.md
+/AGENTS.md
+/PLAN.md
+/README.private.md
+*.aab
+/src-tauri/gen/android/.kotlin/
+*.apk
+/docs/animations-plan.md
+/docs/claude-cadence-reliability.md
+/docs/phone-test-*.md
+/docs/roadmap.md
