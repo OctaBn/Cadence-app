@@ -8,6 +8,9 @@ use crate::Track;
 
 #[cfg(target_os = "android")]
 mod android;
+// The computer only builds it for the tests.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+pub mod official;
 #[cfg(not(target_os = "android"))]
 mod host;
 
@@ -28,6 +31,10 @@ pub struct Status {
     pub path: Option<String>,
     /// The JavaScript runtime yt-dlp will use for YouTube, if any.
     pub js_runtime: Option<&'static str>,
+    /// The official yt-dlp kept for songs the bundled copy can't read.
+    pub fallback: Option<String>,
+    /// Which copy answered the last lookup that worked.
+    pub last_used: Option<String>,
 }
 
 /// A direct audio stream plus the request headers yt-dlp says it needs.

@@ -219,6 +219,10 @@ export interface YtDlpStatus {
   version: string | null;
   path: string | null;
   jsRuntime: "deno" | "node" | null;
+  /** The official yt-dlp kept for songs the bundled copy can't read. */
+  fallback: string | null;
+  /** Which copy answered the last lookup that worked. */
+  lastUsed: string | null;
 }
 
 export interface LyricLine {

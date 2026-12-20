@@ -31,6 +31,8 @@ pub struct Output {
 struct Args<'a> {
     args: &'a [String],
     worker: Option<&'a str>,
+    /// Another yt-dlp zip to run once instead (the official copy).
+    archive: Option<&'a str>,
 }
 
 #[derive(Serialize)]
@@ -136,7 +138,14 @@ impl<R: Runtime> CadenceAndroid<R> {
     /// Runs yt-dlp; with `worker` (Cadence's worker script), in the Python kept running for it.
     pub fn ytdlp(&self, args: &[String], worker: Option<&str>) -> Result<Output, String> {
         self.0
-            .run_mobile_plugin("ytdlp", Args { args, worker })
+            .run_mobile_plugin("ytdlp", Args { args, worker, archive: None })
+            .map_err(|e| e.to_string())
+    }
+
+    /// Runs the yt-dlp zip at `archive` once, in a Python of its own.
+    pub fn ytdlp_once(&self, args: &[String], archive: &str) -> Result<Output, String> {
+        self.0
+            .run_mobile_plugin("ytdlp", Args { args, worker: None, archive: Some(archive) })
             .map_err(|e| e.to_string())
     }
 

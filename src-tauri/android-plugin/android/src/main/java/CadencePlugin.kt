@@ -40,6 +40,8 @@ class YtdlpArgs {
     lateinit var args: Array<String>
     /** Cadence's worker script (YtdlpWorker), when it should be used. */
     var worker: String? = null
+    /** Another yt-dlp zip to run once instead (the official copy). */
+    var archive: String? = null
 }
 
 /** A file path: the APK to install, where to save a picked cover, or a picture to share. */
@@ -228,6 +230,7 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         val args = parsed.args.toList()
         background(invoke) {
             ensureInit()
+            parsed.archive?.let { return@background YtdlpWorker.runOnce(activity.applicationContext, it, args) }
             parsed.worker?.let { YtdlpWorker.run(activity.applicationContext, it, args) }?.let { return@background it }
             // No URLs here: the arguments already end with the one to read.
             val request = YoutubeDLRequest(emptyList<String>()).addCommands(args)

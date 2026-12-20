@@ -696,6 +696,11 @@ function openMusic() {
 function openSettings() {
   history.push({ view, page, scroll: $("#view").scrollTop });
   show("settings", null);
+  // Which yt-dlp answered the last song, and the backup's version, change as songs play.
+  void api.ytdlpStatus().then((status) => {
+    engine = status;
+    renderEngineStatus();
+  });
 }
 
 /** The downloaded songs open from Settings, and Back returns there. */
@@ -2824,7 +2829,8 @@ function renderSettings() {
         <b>yt-dlp</b><span class="mono">${esc(engine?.version ?? "")}</span>
         <span class="pill ${ready ? "ok" : "warn"}"><i></i>${ready ? "Ready" : "Not set up"}</span>
       </div>
-      <span class="muted">Bundled with Cadence and updated with the app.</span>
+      <span class="muted">Cadence's faster copy comes with the app. When YouTube changes something it can't handle yet, the song is tried once more with the official yt-dlp, which updates itself daily.</span>
+      <span class="muted">Backup: ${esc(engine?.fallback ?? "not downloaded yet")}${engine?.lastUsed ? ` · Last song: ${esc(engine.lastUsed)}` : ""}</span>
     </div>
     <h2 class="section-label">Playback</h2>
     <div class="box">

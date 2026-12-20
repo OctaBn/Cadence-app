@@ -16,7 +16,7 @@ impl YtDlp {
     }
 
     pub async fn status(&self) -> Status {
-        Status { installed: false, managed: true, version: None, path: None, js_runtime: None }
+        Status { installed: false, managed: true, version: None, path: None, js_runtime: None, fallback: None, last_used: None }
     }
 
     pub(super) async fn run_json(&self, _args: &[&str]) -> Result<Value, String> {

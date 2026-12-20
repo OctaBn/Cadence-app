@@ -73,24 +73,68 @@ internal object YtdlpWorker {
         return extra + args
     }
 
-    private fun start(context: Context, script: String): Worker? {
+    /**
+     * Runs the yt-dlp zip at [archive] (the official copy) once, in a Python of
+     * its own, so its modules never mix with the worker's. Gives up after five
+     * minutes, like the worker.
+     */
+    fun runOnce(context: Context, archive: String, args: List<String>): JSObject {
+        val result = JSObject()
+        val process = try {
+            python(context, listOf(archive) + withRuntime(context, args)).start()
+        } catch (e: IOException) {
+            return result.put("exitCode", 1).put("out", "").put("err", "ERROR: Python didn't start: ${e.message}")
+        }
+        process.outputStream.close()
+        // A thread each: one read waiting on the other could leave a pipe full.
+        val out = readAll(process.inputStream, "ytdlp-once-out")
+        val err = readAll(process.errorStream, "ytdlp-once-err")
+        if (!process.waitFor(5, TimeUnit.MINUTES)) {
+            process.destroyForcibly()
+            return result.put("exitCode", 1).put("out", "").put("err", "ERROR: the official yt-dlp timed out")
+        }
+        // Which copy answered, for the log; never the URLs it printed.
+        Log.i(TAG, "official yt-dlp ${File(archive).name} exited with ${process.exitValue()}")
+        return result
+            .put("exitCode", process.exitValue())
+            .put("out", out.get(10, TimeUnit.SECONDS))
+            .put("err", err.get(10, TimeUnit.SECONDS))
+    }
+
+    private fun readAll(stream: java.io.InputStream, name: String): CompletableFuture<String> {
+        val text = CompletableFuture<String>()
+        Thread({
+            try {
+                text.complete(stream.bufferedReader().readText())
+            } catch (e: IOException) {
+                text.complete("")
+            }
+        }, name).start()
+        return text
+    }
+
+    /** Python set up the way the library sets up its own runs, to run [args]. */
+    private fun python(context: Context, args: List<String>): ProcessBuilder {
         val lib = context.applicationInfo.nativeLibraryDir
-        val base = File(context.noBackupFilesDir, "youtubedl-android")
-        val packages = File(base, "packages")
+        val packages = File(context.noBackupFilesDir, "youtubedl-android/packages")
         val python = File(packages, "python")
-        val ytdlp = File(base, "yt-dlp/yt-dlp")
+        return ProcessBuilder(listOf("$lib/libpython.so") + args).apply {
+            environment().apply {
+                put("LD_LIBRARY_PATH", "$python/usr/lib:$packages/ffmpeg/usr/lib:$packages/aria2c/usr/lib")
+                put("SSL_CERT_FILE", "$python/usr/etc/tls/cert.pem")
+                put("PATH", System.getenv("PATH") + ":" + lib)
+                put("PYTHONHOME", "$python/usr")
+                put("HOME", "$python/usr")
+                put("TMPDIR", context.cacheDir.absolutePath)
+            }
+        }
+    }
+
+    private fun start(context: Context, script: String): Worker? {
+        val ytdlp = File(context.noBackupFilesDir, "youtubedl-android/yt-dlp/yt-dlp")
         if (!ytdlp.exists() || !File(script).exists()) return null
         val process = try {
-            ProcessBuilder(listOf("$lib/libpython.so", script, ytdlp.absolutePath)).apply {
-                environment().apply {
-                    put("LD_LIBRARY_PATH", "$python/usr/lib:$packages/ffmpeg/usr/lib:$packages/aria2c/usr/lib")
-                    put("SSL_CERT_FILE", "$python/usr/etc/tls/cert.pem")
-                    put("PATH", System.getenv("PATH") + ":" + lib)
-                    put("PYTHONHOME", "$python/usr")
-                    put("HOME", "$python/usr")
-                    put("TMPDIR", context.cacheDir.absolutePath)
-                }
-            }.start()
+            python(context, listOf(script, ytdlp.absolutePath)).start()
         } catch (e: IOException) {
             Log.w(TAG, "worker didn't start", e)
             return null

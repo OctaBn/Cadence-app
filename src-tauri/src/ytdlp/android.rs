@@ -1,13 +1,16 @@
 //! yt-dlp on Android: the copy bundled in the app (with its own Python and
-//! QuickJS), run through Cadence's Kotlin plugin.
+//! QuickJS), run through Cadence's Kotlin plugin, and the official copy kept
+//! beside it for songs the bundled one can't read (`official`).
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::sync::Mutex;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use tauri::AppHandle;
 use tauri_plugin_cadence_android::CadenceAndroidExt;
 
+use super::official::{self, Engine};
 use super::Status;
 
 pub struct YtDlp {
@@ -23,6 +26,14 @@ pub struct YtDlp {
     /// Python to start; `None` if it couldn't be written (runs then start
     /// their own Python, as before).
     worker: Option<String>,
+    /// The official yt-dlp, updated daily (`keep_official_current`).
+    official: official::Store,
+    /// Its own cache, so the two copies never share prepared files.
+    official_cache: PathBuf,
+    /// Which copy answered the last lookup that worked.
+    last_used: Mutex<Option<String>>,
+    /// The bundled copy's version, once it has answered.
+    version: Mutex<Option<String>>,
 }
 
 /// YouTube replaces its player every week or two; prepared copies of old
@@ -54,6 +65,10 @@ impl YtDlp {
             cache_dir: bin_dir.join("ytdlp-cache"),
             plugin_dir: install_plugin(&bin_dir),
             worker: install_worker(&bin_dir),
+            official: official::Store::new(bin_dir.join("ytdlp-official")),
+            official_cache: bin_dir.join("ytdlp-official-cache"),
+            last_used: Mutex::new(None),
+            version: Mutex::new(None),
         }
         .trim_player_cache()
     }
@@ -92,24 +107,110 @@ impl YtDlp {
     }
 
     pub async fn status(&self) -> Status {
-        // This also starts the persistent worker and imports YouTube offline.
-        let worker = self.worker.clone();
-        let version = self
-            .call(move |app| app.cadence_android().ytdlp(&["--version".into()], worker.as_deref()))
-            .await
-            .ok()
-            .filter(|out| out.exit_code == 0 && !out.out.trim().is_empty())
-            .map(|out| format!("{} (OctaBn)", out.out.trim()));
+        // The first ask also starts the persistent worker and imports YouTube
+        // offline. Later ones (Settings) don't wake a worker that went idle:
+        // the bundled copy's version can't change while the app runs.
+        let known = self.version.lock().unwrap().clone();
+        let version = match known {
+            Some(v) => Some(v),
+            None => {
+                let worker = self.worker.clone();
+                let asked = self
+                    .call(move |app| app.cadence_android().ytdlp(&["--version".into()], worker.as_deref()))
+                    .await
+                    .ok()
+                    .filter(|out| out.exit_code == 0 && !out.out.trim().is_empty())
+                    .map(|out| format!("{} (OctaBn)", out.out.trim()));
+                self.version.lock().unwrap().clone_from(&asked);
+                asked
+            }
+        };
         Status {
             installed: version.is_some(),
             managed: true,
             version,
             path: None,
             js_runtime: Some("quickjs"),
+            fallback: self.official.current().map(|(v, _)| format!("{v} (official)")),
+            last_used: self.last_used.lock().unwrap().clone(),
         }
     }
 
+    /// Looks for a new official yt-dlp once a day while the app runs (a
+    /// failed check is tried again the next hour) and installs it once it
+    /// runs on this phone. Lookups go on meanwhile: a new copy gets a file
+    /// of its own, so a run still reading the old one isn't disturbed.
+    pub async fn keep_official_current(&self, http: &reqwest::Client) {
+        loop {
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs();
+            if self.official.due(now) {
+                match self.update_official(http).await {
+                    Ok(()) => self.official.mark_checked(now),
+                    Err(e) => eprintln!("official yt-dlp update failed: {e}"),
+                }
+            }
+            tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        }
+    }
+
+    async fn update_official(&self, http: &reqwest::Client) -> Result<(), String> {
+        let installed = self.official.current().map(|(v, _)| v);
+        let Some(release) = official::latest(http, installed.as_deref()).await? else {
+            return Ok(());
+        };
+        if !self.official.worth_trying(&release.version) {
+            return Ok(());
+        }
+        let (sums, bytes) = official::download(http, &release).await?;
+        let check = |part: PathBuf| async move {
+            let archive = part.to_string_lossy().into_owned();
+            let out = self.call(move |app| app.cadence_android().ytdlp_once(&["--version".into()], &archive)).await?;
+            if out.exit_code == 0 { Ok(out.out) } else { Err(out.err) }
+        };
+        let installed = match official::expected_sha256(&release, &sums) {
+            Ok(sha256) => self.official.install(&release.version, &bytes, &sha256, check).await,
+            Err(e) => Err(e),
+        };
+        // Downloading it again would fail the same way; wait for the next release.
+        installed.inspect_err(|_| self.official.mark_failed(&release.version))
+    }
+
+    /// Runs the bundled copy, and the official one if YouTube changed in a
+    /// way the bundled copy can't handle yet. Each lookup starts with the
+    /// bundled copy again.
     pub(super) async fn run_json(&self, args: &[&str]) -> Result<Value, String> {
+        let official = self.official.current();
+        let version = official.as_ref().map(|(v, _)| v.clone());
+        let retry = official.map(|(_, path)| move || self.run_official(args, path));
+        let (found, engine) = official::with_fallback(self.run_fork(args), retry).await;
+        if found.is_ok() {
+            let used = match (engine, version) {
+                (Engine::Official, Some(v)) => format!("official {v}"),
+                _ => "bundled".to_string(),
+            };
+            *self.last_used.lock().unwrap() = Some(used);
+        }
+        found
+    }
+
+    /// The official copy, once, in a Python of its own (so the two copies'
+    /// modules never mix), without Cadence's player plugin, which is written
+    /// for the bundled copy.
+    async fn run_official(&self, args: &[&str], archive: PathBuf) -> Result<Value, String> {
+        let cache_dir = self.official_cache.to_string_lossy();
+        let args: Vec<String> = super::BASE_ARGS
+            .iter()
+            .chain(&["--cache-dir", &cache_dir])
+            .chain(&["--extractor-args", "youtube:skip=hls,dash,translated_subs"])
+            .chain(args)
+            .map(|s| s.to_string())
+            .collect();
+        let archive = archive.to_string_lossy().into_owned();
+        let out = self.call(move |app| app.cadence_android().ytdlp_once(&args, &archive)).await?;
+        super::parse_output(out.exit_code == 0, out.out.as_bytes(), &out.err)
+    }
+
+    async fn run_fork(&self, args: &[&str]) -> Result<Value, String> {
         let cache_dir = self.cache_dir.to_string_lossy();
         let plugins = self.plugin_dir.as_deref().map(|d| ["--plugin-dirs", d]);
         let args: Vec<String> = super::BASE_ARGS
