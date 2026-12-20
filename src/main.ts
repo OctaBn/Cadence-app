@@ -303,6 +303,17 @@ interface ListOptions {
   aside?: boolean;
 }
 
+/** Removes track-list interaction handlers when a container switches to other content. */
+function clearTrackList(el: HTMLElement) {
+  el.onclick = null;
+  el.oncontextmenu = null;
+  el.onpointerdown = null;
+  el.onpointermove = null;
+  el.onpointerup = null;
+  el.onpointercancel = null;
+  handleListeners.get(el)?.abort();
+}
+
 /** Renders `tracks` into `el`; clicking a row plays the list from that row. */
 function mountTrackList(el: HTMLElement, tracks: Track[], opts: ListOptions = {}) {
   let shown = 0;
@@ -1662,6 +1673,7 @@ function renderPageResults(el: HTMLElement) {
 function renderResults() {
   const el = document.getElementById("results");
   if (!el) return;
+  clearTrackList(el);
   renderSearchTabs();
   renderTopArtist();
   if (search.query && search.tab !== "songs") {
