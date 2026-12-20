@@ -218,7 +218,7 @@ export interface YtDlpStatus {
   managed: boolean;
   version: string | null;
   path: string | null;
-  jsRuntime: "deno" | "node" | null;
+  jsRuntime: "quickjs" | "deno" | "node" | null;
   /** The official yt-dlp kept for songs the bundled copy can't read. */
   fallback: string | null;
   /** Which copy answered the last lookup that worked. */

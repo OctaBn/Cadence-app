@@ -51,6 +51,11 @@ class PageHost(context: Context) : FrameLayout(context) {
         super.dispatchWindowVisibilityChanged(if (keepShown) VISIBLE else visibility)
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        if (current === this) current = null
+    }
+
     companion object {
         var current: PageHost? = null
             private set

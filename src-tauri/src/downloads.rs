@@ -240,15 +240,28 @@ impl Downloads {
         }
     }
 
-    /// Ends the active download with `item` as its final state.
-    fn finish(&self, app: &AppHandle, item: Item, saved: Option<Saved>) {
+    /// Ends the active download with `item` as its final state. Returns `true`
+    /// if a completed download was kept (not cancelled while being committed).
+    fn finish(&self, app: &AppHandle, item: Item, saved: Option<Saved>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         inner.active = None;
-        inner.cancelled.remove(&item.track.id);
+        let cancelled = inner.cancelled.remove(&item.track.id);
+        if cancelled {
+            if let Some(saved) = saved {
+                drop(inner);
+                let state = app.state::<AppState>();
+                let _ = db::remove_download(&state.db.lock().unwrap(), &saved.track.id);
+                let _ = std::fs::remove_file(&saved.path);
+                let _ = app.emit("download", Item::new(saved.track, "removed"));
+                return false;
+            }
+        }
+        let kept = saved.is_some();
         if let Some(saved) = saved {
             inner.saved.insert(0, saved);
         }
         let _ = app.emit("download", item);
+        kept
     }
 
     /// The worker: runs for the life of the app, one download at a time.
@@ -265,10 +278,13 @@ impl Downloads {
                 Ok(saved) => {
                     let size = saved.size;
                     let item = Item { done: size, total: Some(size), ..Item::new(track.clone(), "done") };
-                    this.finish(&app, item, Some(saved));
-                    tauri::async_runtime::spawn(save_extras(app.clone(), track));
+                    if this.finish(&app, item, Some(saved)) {
+                        tauri::async_runtime::spawn(save_extras(app.clone(), track));
+                    }
                 }
-                Err(None) => this.finish(&app, Item::new(track, "removed"), None),
+                Err(None) => {
+                    this.finish(&app, Item::new(track, "removed"), None);
+                }
                 Err(Some(error)) => {
                     eprintln!("download of {} failed: {error}", track.id);
                     this.finish(&app, Item { error: Some(error), ..Item::new(track, "failed") }, None);
@@ -295,6 +311,10 @@ impl Downloads {
                 return Err(e);
             }
         };
+        if self.is_cancelled(&track.id) {
+            let _ = tokio::fs::remove_file(&part).await;
+            return Err(None);
+        }
         let file = format!("{name}.{}", extension(mime));
         let path = self.dir.join(&file);
         place(&part, &path, || db::add_download(&state.db.lock().unwrap(), track, &file, size).map_err(|e| e.to_string()))
@@ -321,6 +341,9 @@ impl Downloads {
                 return Err(None);
             }
             let chunk = media::fetch_youtube(state, id, quality, pos, None).await.map_err(|(_, e)| Some(e))?;
+            if self.is_cancelled(&track.id) {
+                return Err(None);
+            }
             if matches!(&chunk, Chunk::Partial { body, .. } if body.is_empty()) {
                 return Err(Some("YouTube sent an empty response.".into()));
             }
@@ -367,14 +390,35 @@ impl Downloads {
                 return Err(None);
             }
             let piece = state.episode_links.fetch(&state.http, &episode.url, pos, pos + PIECE - 1).await.map_err(Some)?;
-            if piece.body.is_empty() {
-                break;
+            if self.is_cancelled(&track.id) {
+                return Err(None);
             }
-            file.write_all(&piece.body).await.map_err(io)?;
-            pos += piece.body.len() as u64;
-            self.progress(app, pos, Some(piece.total));
-            if pos >= piece.total {
-                break;
+            match piece {
+                podcasts::Piece::Partial { body, total } => {
+                    if body.is_empty() {
+                        break;
+                    }
+                    file.write_all(&body).await.map_err(io)?;
+                    pos += body.len() as u64;
+                    self.progress(app, pos, Some(total));
+                    if pos >= total {
+                        break;
+                    }
+                }
+                podcasts::Piece::Whole { body } => {
+                    if body.is_empty() {
+                        break;
+                    }
+                    if pos > 0 {
+                        file.set_len(0).await.map_err(io)?;
+                        file.seek(std::io::SeekFrom::Start(0)).await.map_err(io)?;
+                    }
+                    file.write_all(&body).await.map_err(io)?;
+                    pos = body.len() as u64;
+                    self.progress(app, pos, Some(pos));
+                    break;
+                }
+                podcasts::Piece::PastEnd { .. } => break,
             }
         }
         if pos == 0 {

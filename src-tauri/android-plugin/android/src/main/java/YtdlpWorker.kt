@@ -1,6 +1,7 @@
 package dev.cadence.android
 
 import android.content.Context
+import android.os.Build
 import android.util.Log
 import app.tauri.plugin.JSObject
 import org.json.JSONArray
@@ -33,36 +34,84 @@ internal object YtdlpWorker {
 
     /** yt-dlp's exit code and output for `args`, or null if the worker couldn't run them. */
     fun run(context: Context, script: String, args: List<String>): JSObject? {
-        val id = ids.incrementAndGet()
-        val reply = CompletableFuture<JSObject?>()
-        val running = synchronized(this) {
-            val w = worker ?: start(context, script) ?: return null
-            w.waiting[id] = reply
-            try {
-                w.input.write(JSONObject().put("id", id).put("args", JSONArray(withRuntime(context, args))).toString())
-                w.input.newLine()
-                w.input.flush()
-            } catch (e: IOException) {
-                w.waiting.remove(id)
-                stop()
+        for (attempt in 0..1) {
+            val id = ids.incrementAndGet()
+            val reply = CompletableFuture<JSObject?>()
+            var reused = false
+            var writeFailed = false
+            val running = synchronized(this) {
+                reused = worker != null
+                val w = worker ?: start(context, script) ?: return null
+                w.waiting[id] = reply
+                try {
+                    w.input.write(JSONObject().put("id", id).put("args", JSONArray(withRuntime(context, args))).toString())
+                    w.input.newLine()
+                    w.input.flush()
+                    w
+                } catch (e: IOException) {
+                    w.waiting.remove(id)
+                    stopWorker(w)
+                    writeFailed = true
+                    null
+                }
+            }
+            if (running == null) {
+                if (writeFailed && reused && attempt == 0) continue
                 return null
             }
-            w
+            val result = try {
+                // Playlist imports can take a while; a worker that hangs longer is given up on.
+                reply.get(5, TimeUnit.MINUTES)
+            } catch (e: Exception) {
+                running.waiting.remove(id)
+                stopWorker(running)
+                return null
+            }
+            if (result != null) return result
+            // If an idle worker exited right as we sent the request, restart once.
+            if (!reused || attempt > 0) return null
         }
-        return try {
-            // Playlist imports can take a while; a worker that hangs longer is given up on.
-            reply.get(5, TimeUnit.MINUTES)
-        } catch (e: Exception) {
-            running.waiting.remove(id)
-            null
-        }
+        return null
     }
 
     /** Ends a broken worker so the next request can start a new one. */
     @Synchronized
-    fun stop() {
-        worker?.process?.destroy()
-        worker = null
+    fun stop() = stopWorker(null)
+
+    @Synchronized
+    private fun stopWorker(target: Worker?) {
+        val w = target ?: worker ?: return
+        if (worker === w) worker = null
+        kill(w.process)
+        for (id in w.waiting.keys.toList()) w.waiting.remove(id)?.complete(null)
+    }
+
+    private fun kill(process: Process) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) process.destroyForcibly() else process.destroy()
+    }
+
+    private fun waitFor(process: Process, minutes: Long): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) return process.waitFor(minutes, TimeUnit.MINUTES)
+        val done = CompletableFuture<Int>()
+        Thread({
+            try {
+                done.complete(process.waitFor())
+            } catch (_: InterruptedException) {
+                done.complete(-1)
+            }
+        }, "ytdlp-once-wait").start()
+        return try {
+            done.get(minutes, TimeUnit.MINUTES)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    private fun take(future: CompletableFuture<String>): String = try {
+        future.get(10, TimeUnit.SECONDS)
+    } catch (_: Exception) {
+        ""
     }
 
     /** The options the library adds to each of its runs. */
@@ -89,16 +138,16 @@ internal object YtdlpWorker {
         // A thread each: one read waiting on the other could leave a pipe full.
         val out = readAll(process.inputStream, "ytdlp-once-out")
         val err = readAll(process.errorStream, "ytdlp-once-err")
-        if (!process.waitFor(5, TimeUnit.MINUTES)) {
-            process.destroyForcibly()
+        if (!waitFor(process, 5)) {
+            kill(process)
             return result.put("exitCode", 1).put("out", "").put("err", "ERROR: the official yt-dlp timed out")
         }
         // Which copy answered, for the log; never the URLs it printed.
         Log.i(TAG, "official yt-dlp ${File(archive).name} exited with ${process.exitValue()}")
         return result
             .put("exitCode", process.exitValue())
-            .put("out", out.get(10, TimeUnit.SECONDS))
-            .put("err", err.get(10, TimeUnit.SECONDS))
+            .put("out", take(out))
+            .put("err", take(err))
     }
 
     private fun readAll(stream: java.io.InputStream, name: String): CompletableFuture<String> {

@@ -22,6 +22,34 @@ const DOWNLOADS: &str = "https://github.com/yt-dlp/yt-dlp/releases/download/";
 pub const CHECK_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// The zip is about 3 MB; anything far bigger isn't it.
 const MAX_SIZE: usize = 64 * 1024 * 1024;
+/// Checksum files are a few kilobytes.
+const MAX_SUMS: usize = 1024 * 1024;
+
+/// Why an official copy couldn't be installed. Permanent failures wait for the
+/// next release; transient ones (network corruption, disk/timeout) can retry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallError {
+    Transient(String),
+    Permanent(String),
+}
+
+impl InstallError {
+    pub fn is_permanent(&self) -> bool {
+        matches!(self, Self::Permanent(_))
+    }
+
+    pub fn message(&self) -> &str {
+        match self {
+            Self::Transient(s) | Self::Permanent(s) => s,
+        }
+    }
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message())
+    }
+}
 
 /// Which copy of yt-dlp answered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +74,7 @@ pub fn retryable(err: &str) -> bool {
         // The network.
         "urlopen error", "timed out", "connection reset", "connection refused",
         "connection aborted", "network is unreachable", "name resolution", "failed to resolve",
-        "getaddrinfo", "no address associated", "certificate verify failed", "http error 403",
+        "getaddrinfo", "no address associated", "certificate verify failed",
         "http error 429", "too many requests",
         // Stopped on purpose.
         "cancelled", "canceled", "interrupted",
@@ -54,6 +82,7 @@ pub fn retryable(err: &str) -> bool {
     const YOUTUBE_CHANGED: &[&str] = &[
         "unable to extract", "failed to extract", "signature", "nsig", "n challenge", "challenge solv",
         "player response", "requested format is not available", "no video formats found",
+        "no stream url",
         "only images are available", "report this issue", "yt-dlp -u", "traceback", "keyerror",
         "typeerror", "attributeerror", "indexerror", "bad yt-dlp output",
         // A YouTube client yt-dlp used was retired.
@@ -115,21 +144,44 @@ impl Store {
     pub fn current(&self) -> Option<(String, PathBuf)> {
         let version = std::fs::read_to_string(self.dir.join("current")).ok()?.trim().to_string();
         let path = self.file(&version);
-        (valid_version(&version) && path.is_file()).then_some((version, path))
+        let ok = valid_version(&version) && path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+        ok.then_some((version, path))
+    }
+
+    /// Seconds until the next check is due (0 if due now or clock moved back).
+    pub fn next_due_secs(&self, now: u64) -> u64 {
+        let Some(last) = std::fs::read_to_string(self.dir.join("checked"))
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+        else {
+            return 0;
+        };
+        if last > now {
+            return 0;
+        }
+        CHECK_EVERY.as_secs().saturating_sub(now - last)
     }
 
     /// Whether a day has passed since the last check (or the clock was moved
     /// back past it).
+    #[cfg(test)]
     pub fn due(&self, now: u64) -> bool {
-        std::fs::read_to_string(self.dir.join("checked"))
-            .ok()
-            .and_then(|s| s.trim().parse::<u64>().ok())
-            .is_none_or(|last| last > now || now - last >= CHECK_EVERY.as_secs())
+        self.next_due_secs(now) == 0
+    }
+
+    fn write_atomic(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.dir)?;
+        let part = self.dir.join(format!("{name}.part"));
+        let mut file = std::fs::File::create(&part)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        std::fs::rename(&part, self.dir.join(name))
     }
 
     pub fn mark_checked(&self, now: u64) {
-        let _ = std::fs::create_dir_all(&self.dir);
-        let _ = std::fs::write(self.dir.join("checked"), now.to_string());
+        let _ = self.write_atomic("checked", now.to_string().as_bytes());
     }
 
     /// Whether `version` is worth downloading: one that failed its checks
@@ -139,35 +191,35 @@ impl Store {
     }
 
     pub fn mark_failed(&self, version: &str) {
-        let _ = std::fs::create_dir_all(&self.dir);
-        let _ = std::fs::write(self.dir.join("failed"), version);
+        let _ = self.write_atomic("failed", version.as_bytes());
     }
 
     /// Checks `bytes` against `sha256` and puts them where `install` takes them from.
-    fn stage(&self, version: &str, bytes: &[u8], sha256: &str) -> Result<PathBuf, String> {
+    fn stage(&self, version: &str, bytes: &[u8], sha256: &str) -> Result<PathBuf, InstallError> {
+        use std::io::Write;
         if !valid_version(version) {
-            return Err(format!("unexpected yt-dlp version {version:?}"));
+            return Err(InstallError::Permanent(format!("unexpected yt-dlp version {version:?}")));
         }
         if format!("{:x}", Sha256::digest(bytes)) != sha256.to_ascii_lowercase() {
-            return Err("the yt-dlp download was damaged".into());
+            return Err(InstallError::Transient("the yt-dlp download was damaged".into()));
         }
-        let io = |e: std::io::Error| format!("couldn't save yt-dlp: {e}");
+        let io = |e: std::io::Error| InstallError::Transient(format!("couldn't save yt-dlp: {e}"));
         std::fs::create_dir_all(&self.dir).map_err(io)?;
         let part = self.dir.join(format!("yt-dlp-{version}.part"));
-        std::fs::write(&part, bytes).map_err(io)?;
+        let mut file = std::fs::File::create(&part).map_err(io)?;
+        file.write_all(bytes).map_err(io)?;
+        file.sync_all().map_err(io)?;
         Ok(part)
     }
 
     /// Makes a staged copy the one in use. Older copies go, except the one
     /// just replaced, which a run may still be reading.
-    fn commit(&self, version: &str, part: &Path) -> Result<(), String> {
-        let io = |e: std::io::Error| format!("couldn't install yt-dlp: {e}");
+    fn commit(&self, version: &str, part: &Path) -> Result<(), InstallError> {
+        let io = |e: std::io::Error| InstallError::Transient(format!("couldn't install yt-dlp: {e}"));
         let previous = self.current().map(|(v, _)| self.file(&v));
         let path = self.file(version);
         std::fs::rename(part, &path).map_err(io)?;
-        let pointer = self.dir.join("current.part");
-        std::fs::write(&pointer, version).map_err(io)?;
-        std::fs::rename(&pointer, self.dir.join("current")).map_err(io)?;
+        self.write_atomic("current", version.as_bytes()).map_err(io)?;
         for entry in std::fs::read_dir(&self.dir).into_iter().flatten().flatten() {
             let old = entry.path();
             let copy = entry.file_name().to_string_lossy().starts_with("yt-dlp-");
@@ -181,7 +233,7 @@ impl Store {
     /// Installs `bytes` as `version` once they match `sha256` and `check`
     /// confirms this phone runs them (it gets the staged file and answers
     /// with the version the copy reports). On any failure the copy in use stays.
-    pub async fn install<C, Fut>(&self, version: &str, bytes: &[u8], sha256: &str, check: C) -> Result<(), String>
+    pub async fn install<C, Fut>(&self, version: &str, bytes: &[u8], sha256: &str, check: C) -> Result<(), InstallError>
     where
         C: FnOnce(PathBuf) -> Fut,
         Fut: Future<Output = Result<String, String>>,
@@ -190,8 +242,16 @@ impl Store {
         let reported = check(part.clone()).await;
         let installed = match reported {
             Ok(v) if v.trim() == version => self.commit(version, &part),
-            Ok(v) => Err(format!("the new yt-dlp reported version {:?}", v.trim())),
-            Err(e) => Err(format!("the new yt-dlp doesn't run here: {e}")),
+            Ok(v) => Err(InstallError::Permanent(format!("the new yt-dlp reported version {:?}", v.trim()))),
+            Err(e) => {
+                let lower = e.to_lowercase();
+                let msg = format!("the new yt-dlp doesn't run here: {e}");
+                if lower.contains("timed out") || lower.contains("didn't start") {
+                    Err(InstallError::Transient(msg))
+                } else {
+                    Err(InstallError::Permanent(msg))
+                }
+            }
         };
         if installed.is_err() {
             let _ = std::fs::remove_file(&part);
@@ -217,12 +277,17 @@ fn parse_release(json: &Value) -> Option<Release> {
     let version = json["tag_name"].as_str().filter(|v| valid_version(v))?.to_string();
     let assets = json["assets"].as_array()?;
     let asset = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name));
-    let url = |a: &Value| a["browser_download_url"].as_str().filter(|u| u.starts_with(DOWNLOADS)).map(String::from);
+    let url = |a: &Value, name: &str| {
+        let expected = format!("{DOWNLOADS}{version}/{name}");
+        a["browser_download_url"].as_str().filter(|u| *u == expected).map(String::from)
+    };
     let archive = asset(ASSET)?;
+    let archive_url = url(archive, ASSET)?;
+    let sums_url = url(asset(SUMS)?, SUMS)?;
     Some(Release {
         version,
-        archive: url(archive)?,
-        sums: url(asset(SUMS)?)?,
+        archive: archive_url,
+        sums: sums_url,
         digest: archive["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).map(str::to_ascii_lowercase),
     })
 }
@@ -271,7 +336,15 @@ pub fn expected_sha256(release: &Release, sums: &str) -> Result<String, String> 
 /// network's, worth trying again later.
 pub async fn download(http: &reqwest::Client, release: &Release) -> Result<(String, Vec<u8>), String> {
     let failed = |e: reqwest::Error| format!("yt-dlp download failed: {e}");
-    let sums = get(http, &release.sums).await?.text().await.map_err(failed)?;
+    let mut sums_bytes = Vec::new();
+    let mut sums_body = get(http, &release.sums).await?.bytes_stream();
+    while let Some(chunk) = sums_body.next().await {
+        sums_bytes.extend_from_slice(&chunk.map_err(failed)?);
+        if sums_bytes.len() > MAX_SUMS {
+            return Err("yt-dlp's checksums file is far too big".into());
+        }
+    }
+    let sums = String::from_utf8(sums_bytes).map_err(|_| "yt-dlp's checksums weren't readable".to_string())?;
     let mut bytes = Vec::new();
     let mut body = get(http, &release.archive).await?.bytes_stream();
     while let Some(chunk) = body.next().await {
@@ -335,12 +408,15 @@ mod tests {
         assert!(retryable("ERROR: [youtube] abc: The following content is not available on this app."));
         assert!(retryable("ERROR: 'NoneType' object has no attribute 'get'; please report this issue on  https://github.com/yt-dlp/yt-dlp/issues"));
         assert!(retryable("bad yt-dlp output: expected value at line 1 column 1"));
+        assert!(retryable("no stream URL in yt-dlp output"));
+        assert!(retryable("ERROR: [youtube] abc: Unable to extract player response: HTTP Error 403: Forbidden"));
         for same in [
             "ERROR: [youtube] abc: Sign in to confirm you’re not a bot. Use --cookies-from-browser",
             "ERROR: [youtube] abc: Video unavailable. This video is private",
             "ERROR: [youtube] abc: Private video. Sign in if you've been granted access",
             "ERROR: [youtube] abc: This video is not available in your country",
             "ERROR: [youtube] abc: Unable to download API page: <urlopen error [Errno 7] No address associated with hostname>",
+            "ERROR: [youtube] abc: Unable to download webpage: HTTP Error 403: Forbidden",
             "ERROR: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests",
             "ERROR: [youtube] abc: Join this channel to get access to members-only content",
             "ERROR: Interrupted by user",
@@ -436,12 +512,19 @@ mod tests {
         let damaged = block_on(store.install("2026.12.20", new, &sha(b"other"), |_| async {
             ran.set(true);
             Ok("2026.12.20".to_string())
-        }));
-        assert!(damaged.unwrap_err().contains("damaged") && !ran.get());
+        }))
+        .unwrap_err();
+        assert!(damaged.message().contains("damaged") && !damaged.is_permanent() && !ran.get());
+        // A timeout is transient; a wrong version or bad copy is permanent.
+        let timed_out = block_on(store.install("2026.12.20", new, &sha(new), |_| async {
+            Err("ERROR: the official yt-dlp timed out".to_string())
+        }))
+        .unwrap_err();
+        assert!(!timed_out.is_permanent());
         // Doesn't run on this phone, or isn't the version it claims to be.
-        assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Err("exit 1".to_string()) })).is_err());
-        assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Ok("2026.11.01".to_string()) })).is_err());
-        assert!(block_on(store.install("../evil", new, &sha(new), |_| async { Ok("../evil".to_string()) })).is_err());
+        assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Err("exit 1".to_string()) })).unwrap_err().is_permanent());
+        assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Ok("2026.11.01".to_string()) })).unwrap_err().is_permanent());
+        assert!(block_on(store.install("../evil", new, &sha(new), |_| async { Ok("../evil".to_string()) })).unwrap_err().is_permanent());
         let (version, path) = store.current().unwrap();
         assert_eq!((version.as_str(), std::fs::read(path).unwrap()), ("2026.12.12", good.to_vec()));
         let left: Vec<_> = std::fs::read_dir(&store.dir).unwrap().flatten().map(|e| e.file_name()).collect();
@@ -474,6 +557,10 @@ mod tests {
         std::fs::write(store.dir.join("current"), "2026.12.12").unwrap();
         assert!(store.current().is_none());
         std::fs::write(store.dir.join("current"), "../../x").unwrap();
+        assert!(store.current().is_none());
+        // An empty archive left by a crash doesn't count as installed.
+        std::fs::write(store.dir.join("current"), "2026.12.12").unwrap();
+        std::fs::write(store.file("2026.12.12"), b"").unwrap();
         assert!(store.current().is_none());
     }
 

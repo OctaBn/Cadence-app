@@ -40,12 +40,11 @@ const STREAM_TTL: Duration = Duration::from_secs(3 * 60 * 60);
 /// refusal is retried every `FRESH_RETRY`, without counting it as a failure.
 const URL_FRESH: Duration = Duration::from_secs(3);
 const FRESH_RETRY: Duration = Duration::from_millis(250);
-/// Some URLs YouTube hands out are refused for good. One still refused after
-/// `URL_FRESH` but younger than this never worked: a new one is resolved at
-/// once (up to `NEW_URLS` times) instead of waiting on it.
+const MAX_FRESH_RETRIES: u32 = 4;
+/// URLs older than this are treated as expired and replaced at once on 403/410.
 const URL_DEAD: Duration = Duration::from_secs(15);
-const NEW_URLS: u32 = 2;
-const MAX_ATTEMPTS: u32 = 6;
+const MAX_FORK_RERESOLVES: u32 = 1;
+const MAX_BACKOFF_ATTEMPTS: u32 = 2;
 
 type Fail = (StatusCode, String);
 
@@ -61,6 +60,7 @@ fn url_expiry(url: &str) -> Option<u64> {
 struct Cached {
     stream: Arc<Resolved>,
     expiry: Option<u64>,
+    fetched_at: u64,
 }
 
 impl Cached {
@@ -73,13 +73,15 @@ impl Cached {
     /// time. One about to expire keeps its time, so `fresh` turns it down.
     fn fetched_at(stream: Resolved, now: u64) -> Self {
         let expiry = url_expiry(&stream.url).filter(|&t| t > now);
-        Self { stream: Arc::new(stream), expiry }
+        Self { stream: Arc::new(stream), expiry, fetched_at: now }
     }
 
     fn fresh(&self, now: u64) -> bool {
         let stream = &self.stream;
         let ttl = STREAM_TTL;
-        stream.resolved_at.elapsed() < ttl && self.expiry.is_none_or(|t| t > now.saturating_add(60))
+        stream.resolved_at.elapsed() < ttl
+            && now.saturating_sub(self.fetched_at) < ttl.as_secs()
+            && self.expiry.is_none_or(|t| t > now.saturating_add(60))
     }
 }
 
@@ -131,80 +133,25 @@ impl StreamCache {
         Ok(cached.stream.clone())
     }
 
+    /// Resolves `id` via the official fallback copy once (if installed) and
+    /// stores it in the cache. Returns `Ok(None)` when no official copy exists.
+    pub async fn get_official(&self, ytdlp: &YtDlp, id: &str, quality: Quality) -> Result<Option<Arc<Resolved>>, String> {
+        let Some(resolved) = ytdlp.resolve_official(id, quality).await? else {
+            return Ok(None);
+        };
+        let cached = Cached::new(resolved);
+        let stream = cached.stream.clone();
+        let cell = self.lookup((id.to_string(), quality));
+        let _ = cell.set(cached);
+        Ok(Some(stream))
+    }
+
     pub fn contains(&self, id: &str, quality: Quality) -> bool {
         self.map.lock().unwrap().get(&(id.to_string(), quality)).is_some_and(|e| e.reusable(now_secs()))
     }
 
     fn invalidate(&self, id: &str, quality: Quality) {
         self.map.lock().unwrap().remove(&(id.to_string(), quality));
-    }
-}
-
-#[cfg(test)]
-mod stream_tests {
-    use super::*;
-
-    fn stream(url: &str) -> Resolved {
-        Resolved {
-            url: url.into(),
-            mime: "audio/mp4",
-            size: None,
-            headers: Vec::new(),
-            resolved_at: Instant::now(),
-        }
-    }
-
-    #[test]
-    fn checks_expiry_with_a_minute_to_spare() {
-        let now = 1_800_000_000;
-        let link = |expire: u64| stream(&format!("https://cdn/video?id=1&expire={expire}&itag=2"));
-        let cached = Cached::fetched_at(link(now + 300), now);
-        assert!(cached.fresh(now + 239));
-        assert!(!cached.fresh(now + 240));
-        // Under a minute left: looked up again at once, not kept for hours.
-        assert!(!Cached::fetched_at(link(now + 30), now).fresh(now));
-        assert!(!Cached::fetched_at(link(now + 60), now).fresh(now));
-        assert!(Cached::fetched_at(link(now + 61), now).fresh(now));
-        // A clock far ahead of YouTube's must not expire every link at once.
-        assert!(Cached::fetched_at(link(now), now).fresh(now));
-        assert!(Cached::fetched_at(link(300), now).fresh(now));
-        assert!(Cached::new(link(300)).fresh(now_secs()));
-        assert_eq!(url_expiry("https://cdn/expire/456/index?foo=1"), Some(456));
-        assert_eq!(url_expiry("https://cdn/file?expire=unknown"), None);
-        // A computer started less than STREAM_TTL ago can't go back that far.
-        if let Some(at) = Instant::now().checked_sub(STREAM_TTL) {
-            let mut old = stream("https://cdn/video");
-            old.resolved_at = at;
-            assert!(!Cached::new(old).fresh(0));
-        }
-    }
-
-    #[test]
-    fn shares_pending_and_completed_lookups_but_retries_after_failure() {
-        let cache = StreamCache::default();
-        let key = ("video".to_string(), Quality::Normal);
-        let pending = cache.lookup(key.clone());
-        assert!(Arc::ptr_eq(&pending, &cache.lookup(key.clone())));
-        drop(pending);
-        assert!(!cache.contains("video", Quality::Normal));
-        let ready = cache.lookup(key.clone());
-        assert!(ready.set(Cached::new(stream("https://cdn/video"))).is_ok());
-        assert!(Arc::ptr_eq(&ready, &cache.lookup(key.clone())));
-        assert!(!cache.contains("video", Quality::High));
-        cache.invalidate("video", Quality::Normal);
-        assert!(!cache.contains("video", Quality::Normal));
-    }
-
-    #[test]
-    fn caps_the_cache_without_evicting_active_lookups() {
-        let cache = StreamCache::default();
-        let pending = cache.lookup(("video".to_string(), Quality::Normal));
-        for i in 0..MAX_STREAMS + 2 {
-            let cell = cache.lookup((i.to_string(), Quality::Normal));
-            assert!(cell.set(Cached::new(stream("https://cdn/video"))).is_ok());
-        }
-        assert_eq!(cache.map.lock().unwrap().len(), MAX_STREAMS);
-        assert!(Arc::ptr_eq(&pending, &cache.lookup(("video".to_string(), Quality::Normal))));
     }
 }
 
@@ -274,8 +221,9 @@ async fn serve(app: &AppHandle, request: &Request<Vec<u8>>) -> Result<Response<V
         .split_once('/')
         .ok_or((StatusCode::NOT_FOUND, "not found".to_string()))?;
     let state = app.state::<AppState>();
+    let probe = request.headers().contains_key("x-cadence-probe");
     match kind {
-        "yt" => serve_youtube(&state, arg, parse_range(request)).await,
+        "yt" => serve_youtube(&state, arg, parse_range(request), probe).await,
         "file" => serve_file(&state, local_id(arg)?, parse_range(request)).await,
         "cover" => serve_cover(&state, local_id(arg)?).await,
         "img" => serve_remote_image(&state, arg).await,
@@ -456,6 +404,7 @@ async fn serve_youtube(
     state: &AppState,
     id: &str,
     (start, req_end): (u64, Option<u64>),
+    probe: bool,
 ) -> Result<Response<Vec<u8>>, Fail> {
     if !valid_video_id(id) {
         return Err((StatusCode::BAD_REQUEST, "bad video id".into()));
@@ -467,7 +416,7 @@ async fn serve_youtube(
         }
     }
     let req_end = req_end.or((start == 0).then_some(YT_FIRST_CHUNK - 1));
-    Ok(match fetch_youtube(state, id, Quality::Normal, start, req_end).await? {
+    Ok(match fetch_youtube_inner(state, id, Quality::Normal, start, req_end, probe).await? {
         Chunk::Partial { mime, body, total } => partial(mime, start, body, total),
         Chunk::Whole { mime, body } => base(StatusCode::OK)
             .header(header::CONTENT_TYPE, mime)
@@ -495,11 +444,29 @@ pub async fn fetch_youtube(
     start: u64,
     req_end: Option<u64>,
 ) -> Result<Chunk, Fail> {
+    fetch_youtube_inner(state, id, quality, start, req_end, false).await
+}
+
+async fn fetch_youtube_inner(
+    state: &AppState,
+    id: &str,
+    quality: Quality,
+    start: u64,
+    req_end: Option<u64>,
+    probe: bool,
+) -> Result<Chunk, Fail> {
     let bad_gateway = |e: String| (StatusCode::BAD_GATEWAY, e);
-    let mut attempt = 1;
-    let mut new_urls = 0;
-    while attempt <= MAX_ATTEMPTS {
-        let stream = state.streams.get(&state.ytdlp, id, quality).await.map_err(bad_gateway)?;
+    let mut fresh_retries = 0u32;
+    let mut stale_refreshed = false;
+    let mut fork_reresolves = 0u32;
+    let mut tried_official = false;
+    let mut backoff_attempts = 0u32;
+    let mut next_stream: Option<Arc<Resolved>> = None;
+    loop {
+        let stream = match next_stream.take() {
+            Some(s) => s,
+            None => state.streams.get(&state.ytdlp, id, quality).await.map_err(bad_gateway)?,
+        };
         let mut end = start + YT_CHUNK - 1;
         if let Some(e) = req_end {
             end = end.min(e);
@@ -522,24 +489,42 @@ pub async fn fetch_youtube(
             .map_err(|e| bad_gateway(e.to_string()))?;
 
         let status = resp.status();
-        if (status == 403 || status == 410) && attempt < MAX_ATTEMPTS {
+        if (status == 403 || status == 410) && !probe {
             let age = stream.resolved_at.elapsed();
-            if age < URL_FRESH {
+            if age < URL_FRESH && fresh_retries < MAX_FRESH_RETRIES {
+                fresh_retries += 1;
                 tokio::time::sleep(FRESH_RETRY).await;
                 continue;
             }
-            if age < URL_DEAD && new_urls < NEW_URLS {
-                new_urls += 1;
+            // A stale cached URL gets invalidated right away without waiting.
+            if age >= URL_DEAD && !stale_refreshed {
+                stale_refreshed = true;
+                fresh_retries = 0;
                 state.streams.invalidate(id, quality);
                 continue;
             }
-            // Halfway through, assume the URL itself went bad and resolve a new one.
-            if attempt == MAX_ATTEMPTS / 2 {
+            if !stream.from_official && fork_reresolves < MAX_FORK_RERESOLVES {
+                fork_reresolves += 1;
+                fresh_retries = 0;
                 state.streams.invalidate(id, quality);
+                continue;
             }
-            tokio::time::sleep(Duration::from_millis(500 * u64::from(attempt.min(3)))).await;
-            attempt += 1;
-            continue;
+            // A fresh fork URL still returning 403 may have a broken signature; try official once.
+            if !stream.from_official && !tried_official {
+                tried_official = true;
+                fresh_retries = 0;
+                state.streams.invalidate(id, quality);
+                if let Some(official) = state.streams.get_official(&state.ytdlp, id, quality).await.map_err(bad_gateway)? {
+                    next_stream = Some(official);
+                    continue;
+                }
+            }
+            if backoff_attempts < MAX_BACKOFF_ATTEMPTS {
+                backoff_attempts += 1;
+                tokio::time::sleep(Duration::from_millis(500 * u64::from(backoff_attempts))).await;
+                continue;
+            }
+            return Err(bad_gateway("stream URL keeps expiring".into()));
         }
         if status == 416 {
             return Ok(Chunk::PastEnd { total: stream.size.unwrap_or(0) });
@@ -564,7 +549,6 @@ pub async fn fetch_youtube(
             None => Chunk::Whole { mime: stream.mime, body },
         });
     }
-    Err(bad_gateway("stream URL keeps expiring".into()))
 }
 
 async fn serve_file(
@@ -643,10 +627,16 @@ async fn serve_episode(state: &AppState, id: &str, (start, req_end): (u64, Optio
         .fetch(&state.http, &episode.url, start, end)
         .await
         .map_err(|e| (StatusCode::BAD_GATEWAY, e))?;
-    if start >= piece.total {
-        return Ok(unsatisfiable(piece.total));
-    }
-    Ok(partial(&episode.mime, start, piece.body, piece.total))
+    Ok(match piece {
+        podcasts::Piece::Partial { total, .. } if start >= total => unsatisfiable(total),
+        podcasts::Piece::Partial { body, total } => partial(&episode.mime, start, body, total),
+        podcasts::Piece::Whole { body } => base(StatusCode::OK)
+            .header(header::CONTENT_TYPE, &episode.mime)
+            .header(header::CONTENT_LENGTH, body.len())
+            .body(body)
+            .unwrap(),
+        podcasts::Piece::PastEnd { total } => unsatisfiable(total),
+    })
 }
 
 async fn serve_playlist_cover(state: &AppState, name: &str) -> Result<Response<Vec<u8>>, Fail> {
@@ -720,5 +710,76 @@ mod tests {
         let again = get(Ok(b"b".to_vec()));
         assert_eq!(again.as_deref(), Ok(&b"b"[..]));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod stream_tests {
+    use super::*;
+
+    fn stream(url: &str) -> Resolved {
+        Resolved {
+            url: url.into(),
+            mime: "audio/mp4",
+            size: None,
+            headers: Vec::new(),
+            resolved_at: Instant::now(),
+            from_official: false,
+        }
+    }
+
+    #[test]
+    fn checks_expiry_with_a_minute_to_spare() {
+        let now = 1_800_000_000;
+        let link = |expire: u64| stream(&format!("https://cdn/video?id=1&expire={expire}&itag=2"));
+        let cached = Cached::fetched_at(link(now + 300), now);
+        assert!(cached.fresh(now + 239));
+        assert!(!cached.fresh(now + 240));
+        // Under a minute left: looked up again at once, not kept for hours.
+        assert!(!Cached::fetched_at(link(now + 30), now).fresh(now));
+        assert!(!Cached::fetched_at(link(now + 60), now).fresh(now));
+        assert!(Cached::fetched_at(link(now + 61), now).fresh(now));
+        // A clock far ahead of YouTube's must not expire every link at once.
+        assert!(Cached::fetched_at(link(now), now).fresh(now));
+        assert!(Cached::fetched_at(link(300), now).fresh(now));
+        assert!(Cached::new(link(300)).fresh(now_secs()));
+        // Wall-clock TTL catches deep sleep even when `Instant` did not advance.
+        assert!(!Cached::fetched_at(stream("https://cdn/video"), now).fresh(now + STREAM_TTL.as_secs()));
+        assert_eq!(url_expiry("https://cdn/expire/456/index?foo=1"), Some(456));
+        assert_eq!(url_expiry("https://cdn/file?expire=unknown"), None);
+        // A computer started less than STREAM_TTL ago can't go back that far.
+        if let Some(at) = Instant::now().checked_sub(STREAM_TTL) {
+            let mut old = stream("https://cdn/video");
+            old.resolved_at = at;
+            assert!(!Cached::new(old).fresh(0));
+        }
+    }
+
+    #[test]
+    fn shares_pending_and_completed_lookups_but_retries_after_failure() {
+        let cache = StreamCache::default();
+        let key = ("video".to_string(), Quality::Normal);
+        let pending = cache.lookup(key.clone());
+        assert!(Arc::ptr_eq(&pending, &cache.lookup(key.clone())));
+        drop(pending);
+        assert!(!cache.contains("video", Quality::Normal));
+        let ready = cache.lookup(key.clone());
+        assert!(ready.set(Cached::new(stream("https://cdn/video"))).is_ok());
+        assert!(Arc::ptr_eq(&ready, &cache.lookup(key.clone())));
+        assert!(!cache.contains("video", Quality::High));
+        cache.invalidate("video", Quality::Normal);
+        assert!(!cache.contains("video", Quality::Normal));
+    }
+
+    #[test]
+    fn caps_the_cache_without_evicting_active_lookups() {
+        let cache = StreamCache::default();
+        let pending = cache.lookup(("video".to_string(), Quality::Normal));
+        for i in 0..MAX_STREAMS + 2 {
+            let cell = cache.lookup((i.to_string(), Quality::Normal));
+            assert!(cell.set(Cached::new(stream("https://cdn/video"))).is_ok());
+        }
+        assert_eq!(cache.map.lock().unwrap().len(), MAX_STREAMS);
+        assert!(Arc::ptr_eq(&pending, &cache.lookup(("video".to_string(), Quality::Normal))));
     }
 }

@@ -45,6 +45,8 @@ pub struct Resolved {
     pub mime: &'static str,
     pub size: Option<u64>,
     pub resolved_at: std::time::Instant,
+    /// True when the official fallback copy answered instead of the bundled fork.
+    pub from_official: bool,
 }
 
 /// Which of YouTube's audio streams to take. Playback always uses `Normal`;
@@ -90,11 +92,36 @@ impl YtDlp {
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         // Only the selected audio stream has to cross the Android bridge.
         let fields = "%(.{url,http_headers,ext,filesize})j";
-        let info = self.run_json(&["--print", fields, "--no-playlist", "-f", quality.format(), &url]).await?;
-        Self::parse_stream(&info)
+        let args = ["--print", fields, "--no-playlist", "-f", quality.format(), &url];
+        #[cfg(target_os = "android")]
+        {
+            self.resolve_with_fallback(&args).await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let info = self.run_json(&args).await?;
+            Self::parse_stream(&info)
+        }
     }
 
-    fn parse_stream(info: &Value) -> Result<Resolved, String> {
+    /// Tries the official copy directly once (Android only, after a fresh fork
+    /// stream URL hits CDN 403). Returns `Ok(None)` when unavailable.
+    pub async fn resolve_official(&self, video_id: &str, quality: Quality) -> Result<Option<Resolved>, String> {
+        #[cfg(target_os = "android")]
+        {
+            let url = format!("https://www.youtube.com/watch?v={video_id}");
+            let fields = "%(.{url,http_headers,ext,filesize})j";
+            let args = ["--print", fields, "--no-playlist", "-f", quality.format(), &url];
+            self.resolve_official_only(&args).await
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = (video_id, quality);
+            Ok(None)
+        }
+    }
+
+    pub(super) fn parse_stream(info: &Value) -> Result<Resolved, String> {
         let stream_url = info["url"].as_str().ok_or("no stream URL in yt-dlp output")?;
         let headers = info["http_headers"]
             .as_object()
@@ -116,6 +143,7 @@ impl YtDlp {
             mime,
             size: info["filesize"].as_u64(),
             resolved_at: std::time::Instant::now(),
+            from_official: false,
         })
     }
 

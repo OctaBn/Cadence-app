@@ -27,6 +27,11 @@ class CadenceBrowser : MediaBrowserServiceCompat() {
         sessionToken = Playback.ensureSession(this).sessionToken
     }
 
+    override fun onDestroy() {
+        io.shutdown()
+        super.onDestroy()
+    }
+
     override fun onGetRoot(clientPackageName: String, clientUid: Int, rootHints: Bundle?): BrowserRoot? {
         // Only the car and the system see what's in the library.
         if (clientPackageName != packageName && clientPackageName !in CALLERS) return null

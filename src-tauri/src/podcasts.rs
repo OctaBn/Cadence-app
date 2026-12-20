@@ -602,10 +602,15 @@ pub struct Redirects {
 const REDIRECT_TTL: Duration = Duration::from_secs(30 * 60);
 
 /// One piece of an episode: its bytes, from where, and the file's size.
-pub struct Piece {
-    pub body: Vec<u8>,
-    pub total: u64,
+pub enum Piece {
+    Partial { body: Vec<u8>, total: u64 },
+    /// The server ignored Range and sent the full episode from byte 0.
+    Whole { body: Vec<u8> },
+    PastEnd { total: u64 },
 }
+
+/// Cap for non-Range 200 OK podcast responses read into memory at once.
+const MAX_WHOLE_EPISODE: usize = 64 * 1024 * 1024;
 
 impl Redirects {
     /// Fetches bytes `start..=end` of an episode's file.
@@ -640,24 +645,44 @@ async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u6
         .header(reqwest::header::RANGE, format!("bytes={start}-{end}"))
         .send()
         .await
-        .and_then(|r| r.error_for_status())
         .map_err(|e| e.to_string())?;
     let landed = resp.url().to_string();
-    let ranged = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let total = if ranged {
-        resp.headers()
+    if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        let total = resp
+            .headers()
             .get(reqwest::header::CONTENT_RANGE)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.rsplit('/').next())
             .and_then(|v| v.parse::<u64>().ok())
-    } else {
-        resp.content_length()
+            .unwrap_or(0);
+        return Ok((Piece::PastEnd { total }, landed));
     }
-    .ok_or("The podcast's server didn't say how big the episode is.")?;
-    if !ranged && start > 0 {
-        return Err("The podcast's server can't skip ahead in this episode.".into());
+    let resp = resp.error_for_status().map_err(|e| e.to_string())?;
+    let ranged = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+    if !ranged {
+        if start > 0 {
+            return Err("The podcast's server can't skip ahead in this episode.".into());
+        }
+        if resp.content_length().is_some_and(|n| n as usize > MAX_WHOLE_EPISODE) {
+            return Err("The podcast's server doesn't support partial downloads for this episode.".into());
+        }
+        let mut body = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.map_err(|e| e.to_string())?);
+            if body.len() > MAX_WHOLE_EPISODE {
+                return Err("The podcast's server doesn't support partial downloads for this episode.".into());
+            }
+        }
+        return Ok((Piece::Whole { body }, landed));
     }
-    // A server that ignores ranges sends everything; keep only the piece asked for.
+    let total = resp
+        .headers()
+        .get(reqwest::header::CONTENT_RANGE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.rsplit('/').next())
+        .and_then(|v| v.parse::<u64>().ok())
+        .ok_or("The podcast's server didn't say how big the episode is.")?;
     let want = (end - start + 1) as usize;
     let mut body = Vec::with_capacity(want.min(4 << 20));
     let mut stream = resp.bytes_stream();
@@ -668,7 +693,7 @@ async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u6
             break;
         }
     }
-    Ok((Piece { body, total }, landed))
+    Ok((Piece::Partial { body, total }, landed))
 }
 
 #[cfg(test)]

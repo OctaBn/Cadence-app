@@ -238,14 +238,15 @@ export class Player extends EventTarget {
     }
     clearTimeout(this.gaplessTimer);
     const ready = this.preloaded === track.id && this.spare.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA;
+    const wall = remaining / (a.playbackRate || 1);
     // Crossfade: the next song starts early and the two fade across. Short
     // songs fade for a quarter of their length at most.
     const fade = this.ctx && this.pauseTimer === undefined ? Math.min(this.crossfade, a.duration / 4) : 0;
-    if (fade > 0 && remaining <= fade && ready) {
+    if (fade > 0 && wall <= fade && ready) {
       this.load(next, true, true, true);
       this.fadeTo(this.audio, 0, 0);
       this.fadeTo(this.audio, 1, fade);
-      this.fadeTo(a, 0, remaining);
+      this.fadeTo(a, 0, wall);
       return;
     }
     // Time updates come a few times a second; a timer hits the end exactly.
@@ -253,12 +254,12 @@ export class Player extends EventTarget {
     // silence and no overlap. Starting earlier makes the songs overlap by a
     // whole audio chunk (~20 ms), because a buffered element starts at once
     // while the outgoing one is still draining its last chunk.
-    if (remaining < 1.5 && ready) {
+    if (wall < 1.5 && ready) {
       this.gaplessTimer = window.setTimeout(() => {
         if (this.audio === a && !a.paused && !a.loop && !this.stopAtEnd && this.upcomingIndex() === next && this.queue[next] === track) {
           this.load(next, true, true, true);
         }
-      }, remaining * 1000);
+      }, wall * 1000);
     }
   }
 
@@ -898,21 +899,31 @@ export class Player extends EventTarget {
     let message = "This track could not be played.";
     let works = false;
     try {
-      const res = await fetch(this.audio.src, { headers: { Range: "bytes=0-1" } });
+      const res = await fetch(this.audio.src, { headers: { Range: "bytes=0-1", "X-Cadence-Probe": "1" } });
       if (!res.ok) message = (await res.text()) || message;
       else works = true;
     } catch {
       /* keep the generic message */
     }
+    if (this.current !== track) return;
     // Asked again, the stream answered (YouTube sometimes refuses a new link
     // for a while): give the song one more go instead of skipping it.
-    if (works && this.current === track && this.retried !== track.id) {
+    if (works && this.retried !== track.id) {
       this.retried = track.id;
       const at = this.audio.currentTime;
-      this.audio.src = streamUrl(track);
-      if (at) this.audio.currentTime = at;
+      const el = this.audio;
+      el.src = streamUrl(track);
+      if (at > 0) {
+        el.addEventListener(
+          "loadedmetadata",
+          () => {
+            if (this.current === track && this.audio === el) el.currentTime = at;
+          },
+          { once: true },
+        );
+      }
       this.setLoading(true);
-      this.audio.play().catch(() => {});
+      el.play().catch(() => {});
       return;
     }
     this.emit("error", `${track.title}: ${message}`);

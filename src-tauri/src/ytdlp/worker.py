@@ -19,6 +19,8 @@ import threading
 import time
 
 IDLE = 10 * 60
+MAX_USES = 32
+MAX_WORKERS = 4
 
 
 def main():
@@ -36,6 +38,7 @@ def main():
     from yt_dlp.plugins import load_all_plugins
 
     lock = threading.Lock()
+    slots = threading.Semaphore(MAX_WORKERS)
     busy = [0]
     last = [time.monotonic()]
     loaded = set()
@@ -70,6 +73,11 @@ def main():
             return 0, __version__, ''
         log = Log()
         out = io.StringIO()
+        ydl = None
+        uses = 0
+        key = None
+        reuse = False
+        code = 1
         try:
             parsed = yt_dlp.parse_options(args)
             dirs = parsed.options.plugin_dirs
@@ -81,45 +89,73 @@ def main():
                     loaded.add(tuple(dirs))
                 key = tuple(a for a in args if a not in parsed.urls)
                 idle = pool.get(key)
-                ydl = idle.pop() if idle else None
+                if idle:
+                    ydl, uses = idle.pop()
             if ydl is None:
                 ydl = yt_dlp.YoutubeDL(dict(parsed.ydl_opts, logger=log))
             ydl.params['logger'] = log
             ydl._out_files.out = out
             ydl._download_retcode = 0
             code = ydl.download(parsed.urls)
-            # Don't keep the last reply in memory while this instance is idle.
-            ydl._out_files.out = sys.stderr
-            with lock:
-                # A couple per command line covers lookups running side by side.
-                if len(pool.setdefault(key, [])) < 2:
-                    pool[key].append(ydl)
+            reuse = (code == 0)
         except yt_dlp.utils.DownloadError:
             # yt-dlp logged the message already.
             code = 1
         except SystemExit as e:
             code = e.code if isinstance(e.code, int) else 2
         except Exception as e:
-            log.lines.append(f'ERROR: {e}')
+            log.lines.append(f'ERROR: {type(e).__name__}: {e}')
             code = 1
+        finally:
+            to_close = []
+            if ydl is not None:
+                # Don't keep the last reply or logger in memory while idle.
+                ydl._out_files.out = sys.stderr
+                ydl.params['logger'] = None
+                if reuse and key is not None and uses + 1 < MAX_USES:
+                    with lock:
+                        # A couple per command line covers lookups running side by side.
+                        if len(pool.setdefault(key, [])) < 2:
+                            pool[key].append((ydl, uses + 1))
+                        else:
+                            to_close.append(ydl)
+                else:
+                    to_close.append(ydl)
+            if not reuse and key is not None:
+                # Drop idle peers too so retries after a cache wipe start fresh.
+                with lock:
+                    for stale, _ in pool.pop(key, ()):
+                        to_close.append(stale)
+            for inst in to_close:
+                try:
+                    inst.close()
+                except Exception:
+                    pass
         return code, out.getvalue(), '\n'.join(log.lines)
 
     def handle(req):
         try:
-            code, out, err = run(req['args'])
-        except BaseException as e:
-            code, out, err = 1, '', f'ERROR: {e}'
-        reply({'id': req['id'], 'code': code, 'out': out, 'err': err})
-        with lock:
-            busy[0] -= 1
-            last[0] = time.monotonic()
+            try:
+                code, out, err = run(req['args'])
+            except BaseException as e:
+                code, out, err = 1, '', f'ERROR: {type(e).__name__}: {e}'
+            reply({'id': req['id'], 'code': code, 'out': out, 'err': err})
+        finally:
+            with lock:
+                busy[0] -= 1
+                last[0] = time.monotonic()
+            slots.release()
 
     def watch():
         while True:
-            time.sleep(30)
             with lock:
-                if busy[0] == 0 and time.monotonic() - last[0] > IDLE:
-                    os._exit(0)
+                if busy[0] > 0:
+                    wait = IDLE
+                else:
+                    wait = IDLE - (time.monotonic() - last[0])
+                    if wait <= 0:
+                        os._exit(0)
+            time.sleep(max(1.0, wait))
 
     threading.Thread(target=watch, daemon=True).start()
     while True:
@@ -127,6 +163,7 @@ def main():
         if not line:
             os._exit(0)
         req = json.loads(line)
+        slots.acquire()
         with lock:
             busy[0] += 1
             last[0] = time.monotonic()

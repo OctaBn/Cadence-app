@@ -41,7 +41,7 @@ class PlaybackService : Service() {
             null -> {}
             // The paused notification was swiped away: nothing left to show.
             "dismiss" -> {
-                end()
+                Playback.stop(this)
                 return START_NOT_STICKY
             }
             else -> Playback.send(action, intent.getDoubleExtra(EXTRA_ARG, Double.NaN).takeUnless { it.isNaN() })
@@ -53,7 +53,7 @@ class PlaybackService : Service() {
     /** Swiping the app away from recent apps stops the music, as users expect. */
     override fun onTaskRemoved(rootIntent: Intent?) {
         Playback.send("pause")
-        end()
+        Playback.stop(this)
     }
 
     private val main = Handler(Looper.getMainLooper())

@@ -16,6 +16,8 @@ import androidx.activity.result.ActivityResult
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.FileProvider
+import androidx.lifecycle.DefaultLifecycleObserver
+import androidx.lifecycle.LifecycleOwner
 import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -83,7 +85,7 @@ class WatchArgs {
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")])
 class CadencePlugin(private val activity: Activity) : Plugin(activity) {
     // yt-dlp runs take seconds; commands arrive on the main thread.
-    private val worker = Executors.newCachedThreadPool()
+    private val worker = Executors.newFixedThreadPool(4)
 
     @Volatile
     private var initialized = false
@@ -144,24 +146,37 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         // break the layout (wrapped titles, overflowing labels) on phones set
         // to larger text. Cadence's text is already large; keep it as designed.
         webView.settings.textZoom = 100
-        Playback.onCommand = { command, arg ->
+        val onCommand: (String, Double?) -> Unit = { command, arg ->
             webView.post {
                 webView.evaluateJavascript("window.__cadenceMedia && window.__cadenceMedia(${JSONObject.quote(command)}, ${arg ?: "null"})", null)
             }
         }
-        Playback.onRequest = { command, arg ->
+        val onRequest: (String, String) -> Unit = { command, arg ->
             webView.post {
                 webView.evaluateJavascript("window.__cadenceMedia && window.__cadenceMedia(${JSONObject.quote(command)}, ${JSONObject.quote(arg)})", null)
             }
         }
-        SystemBars.onChange = { bottom ->
+        val onInsets: (Float) -> Unit = { bottom ->
             webView.post {
                 webView.evaluateJavascript("window.__cadenceInsets && window.__cadenceInsets($bottom)", null)
             }
         }
-        Outputs.onChange = { json -> tellPage("window.__cadenceOutput && window.__cadenceOutput($json)") }
+        val onOutput: (String) -> Unit = { json -> tellPage("window.__cadenceOutput && window.__cadenceOutput($json)") }
+        Playback.onCommand = onCommand
+        Playback.onRequest = onRequest
+        SystemBars.onChange = onInsets
+        Outputs.onChange = onOutput
         Outputs.watch(activity.applicationContext)
         val owner = activity as? ComponentActivity ?: return
+        owner.lifecycle.addObserver(object : DefaultLifecycleObserver {
+            override fun onDestroy(owner: LifecycleOwner) {
+                if (Playback.onCommand === onCommand) Playback.onCommand = null
+                if (Playback.onRequest === onRequest) Playback.onRequest = null
+                if (SystemBars.onChange === onInsets) SystemBars.onChange = null
+                if (Outputs.onChange === onOutput) Outputs.onChange = null
+                this@CadencePlugin.webView = null
+            }
+        })
         owner.onBackPressedDispatcher.addCallback(owner, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 // The page closes whatever is on top (main.ts: back). With nothing
@@ -227,13 +242,21 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun ytdlp(invoke: Invoke) {
         val parsed = invoke.parseArgs(YtdlpArgs::class.java)
-        val args = parsed.args.toList()
+        val args = parsed.args.toMutableList()
         background(invoke) {
             ensureInit()
             parsed.archive?.let { return@background YtdlpWorker.runOnce(activity.applicationContext, it, args) }
             parsed.worker?.let { YtdlpWorker.run(activity.applicationContext, it, args) }?.let { return@background it }
             // No URLs here: the arguments already end with the one to read.
-            val request = YoutubeDLRequest(emptyList<String>()).addCommands(args)
+            val request = YoutubeDLRequest(emptyList<String>())
+            // The library adds --no-cache-dir unless the cache folder is set as
+            // an option, and yt-dlp's cache saves work on every later run.
+            val cache = args.indexOf("--cache-dir")
+            if (cache >= 0 && cache + 1 < args.size) {
+                request.addOption("--cache-dir", args[cache + 1])
+                args.subList(cache, cache + 2).clear()
+            }
+            request.addCommands(args)
             val result = JSObject()
             try {
                 val response = YoutubeDL.getInstance().execute(request)

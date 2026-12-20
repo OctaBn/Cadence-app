@@ -216,6 +216,9 @@ object Playback {
     }
 
     fun stop(context: Context) {
+        state = MediaArgs()
+        art = null
+        artUrl = null
         PageHost.current?.keepShown = false
         session?.isActive = false
         PlaybackService.instance?.end()

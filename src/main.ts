@@ -1113,6 +1113,11 @@ function bindPullToRefresh() {
     if (pulled >= ARMED) void loadRecommendations();
     show(0);
   });
+  el.addEventListener("touchcancel", () => {
+    start = null;
+    pulled = 0;
+    show(0);
+  });
 }
 
 /** What both layouts share: Autoplay, playlist menus, offline lists, the sleep timer and queue tools. */
@@ -2830,7 +2835,7 @@ function renderSettings() {
         <span class="pill ${ready ? "ok" : "warn"}"><i></i>${ready ? "Ready" : "Not set up"}</span>
       </div>
       <span class="muted">Cadence's faster copy comes with the app. When YouTube changes something it can't handle yet, the song is tried once more with the official yt-dlp, which updates itself daily.</span>
-      <span class="muted">Backup: ${esc(engine?.fallback ?? "not downloaded yet")}${engine?.lastUsed ? ` · Last song: ${esc(engine.lastUsed)}` : ""}</span>
+      <span class="muted">Backup: ${esc(engine?.fallback ?? "not downloaded yet")}${engine?.lastUsed ? ` · Last used: ${esc(engine.lastUsed)}` : ""}</span>
     </div>
     <h2 class="section-label">Playback</h2>
     <div class="box">
@@ -2963,6 +2968,7 @@ async function checkAppUpdate(offer: boolean) {
     appVersion = await api.appUpdateCheck();
   } catch (e) {
     if (!offer) toast(String(e), "error");
+    renderAppBox();
     return;
   }
   renderAppBox();
@@ -3942,6 +3948,8 @@ async function renderNewReleases() {
   );
   // Offline: keep what was there.
   if (lists.every((l) => l === null)) return;
+  // Followed artists changed while this fetch was in flight.
+  if (following.slice(0, 20).map((a) => a.id).join(",") !== key) return;
   // Each artist's newest first, taking turns, then the newest year first.
   const items: (Release & { by: string })[] = [];
   for (let i = 0; lists.some((l) => l && i < l.length); i++) for (const l of lists) if (l?.[i]) items.push(l[i]);
@@ -4478,10 +4486,13 @@ function stamp(time = false): string {
   return time ? `${day} ${p(d.getHours())}-${p(d.getMinutes())}` : day;
 }
 
+let autoBackupRunning = false;
+
 /** Makes this week's backup in Downloads → Cadence backups, keeping the last four (backup_to_folder). Quiet: a
  *  failed one is tried again next time. */
 async function autoBackup() {
-  if (!settings.get("autoBackup", true) || Date.now() - settings.get("lastAutoBackup", 0) < BACKUP_EVERY) return;
+  if (autoBackupRunning || !settings.get("autoBackup", true) || Date.now() - settings.get("lastAutoBackup", 0) < BACKUP_EVERY) return;
+  autoBackupRunning = true;
   try {
     await api.backupToFolder(settings.exportAll(), `Cadence auto backup ${stamp()}.cadence-backup`, true);
     settings.set("lastAutoBackup", Date.now());
@@ -4489,6 +4500,8 @@ async function autoBackup() {
     if (note) note.textContent = autoBackupNote();
   } catch {
     // Tried again next time.
+  } finally {
+    autoBackupRunning = false;
   }
 }
 
