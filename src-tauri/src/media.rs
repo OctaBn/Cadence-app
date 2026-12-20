@@ -34,13 +34,15 @@ const YT_FIRST_CHUNK: u64 = 256 * 1024;
 const FILE_CHUNK: u64 = 4 * 1024 * 1024;
 /// Stream URLs expire after about six hours; refresh well before that.
 const STREAM_TTL: Duration = Duration::from_secs(3 * 60 * 60);
-/// YouTube's CDN may reject a stream URL with 403 for a moment after it is
-/// issued. Every second before a song starts shows, so a fresh URL is tried at
-/// once (most work straight away) and while it is younger than `URL_FRESH` a
-/// refusal is retried every `FRESH_RETRY`, without counting it as a failure.
-const URL_FRESH: Duration = Duration::from_secs(3);
-const FRESH_RETRY: Duration = Duration::from_millis(250);
-const MAX_FRESH_RETRIES: u32 = 4;
+/// YouTube's CDN may reject a freshly issued stream URL with 403 until its
+/// server-side `available_at` pre-roll delay elapses (often 3-6 seconds when
+/// yt-dlp resolves quickly). Try immediately so ready URLs start right away,
+/// and ride out temporary 403s within `URL_FRESH` (or `available_at`, capped
+/// at `MAX_AVAILABLE_WAIT`) before assuming the signature failed.
+const URL_FRESH: Duration = Duration::from_secs(7);
+const MAX_AVAILABLE_WAIT: Duration = Duration::from_secs(12);
+const FRESH_RETRY: Duration = Duration::from_millis(400);
+const MAX_FRESH_RETRIES: u32 = 25;
 /// URLs older than this are treated as expired and replaced at once on 403/410.
 const URL_DEAD: Duration = Duration::from_secs(15);
 const MAX_FORK_RERESOLVES: u32 = 1;
@@ -469,6 +471,15 @@ pub async fn fetch_youtube(
     fetch_youtube_inner(state, id, quality, start, req_end, false).await
 }
 
+fn fresh_retry_window(stream: &Resolved, now: u64) -> Duration {
+    let server_wait = stream
+        .available_at
+        .and_then(|t| t.checked_sub(now))
+        .map(|secs| Duration::from_secs(secs.saturating_add(1)).min(MAX_AVAILABLE_WAIT))
+        .unwrap_or(Duration::ZERO);
+    URL_FRESH.max(server_wait)
+}
+
 async fn fetch_youtube_inner(
     state: &AppState,
     id: &str,
@@ -513,7 +524,7 @@ async fn fetch_youtube_inner(
         let status = resp.status();
         if (status == 403 || status == 410) && !probe {
             let age = stream.resolved_at.elapsed();
-            if age < URL_FRESH && fresh_retries < MAX_FRESH_RETRIES {
+            if age < fresh_retry_window(&stream, now_secs()) && fresh_retries < MAX_FRESH_RETRIES {
                 fresh_retries += 1;
                 tokio::time::sleep(FRESH_RETRY).await;
                 continue;
@@ -745,6 +756,7 @@ mod stream_tests {
             url: url.into(),
             mime: "audio/mp4",
             size: None,
+            available_at: None,
             headers: Vec::new(),
             resolved_at: Instant::now(),
             from_official: false,
@@ -816,5 +828,16 @@ mod stream_tests {
         }
         assert_eq!(cache.map.lock().unwrap().len(), MAX_STREAMS);
         assert!(Arc::ptr_eq(&pending, &cache.lookup(("video".to_string(), Quality::Normal))));
+    }
+
+    #[test]
+    fn fresh_retry_window_respects_available_at_with_cap() {
+        let mut s = stream("https://cdn/video");
+        assert_eq!(fresh_retry_window(&s, 1000), URL_FRESH);
+        s.available_at = Some(1009);
+        assert_eq!(fresh_retry_window(&s, 1000), Duration::from_secs(10));
+        // Far-future timestamps (e.g. clock skew) must be bounded.
+        s.available_at = Some(9999);
+        assert_eq!(fresh_retry_window(&s, 1000), MAX_AVAILABLE_WAIT);
     }
 }

@@ -226,7 +226,7 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
             }
         }
         return digest.digest().joinToString("") { "%02x".format(it) } ==
-            "84519af0c8797d1d8ce38670d7609b06e85c4a18aa81bbd1d22b869a66c7df86"
+            "b566f1c48a098d6fc760c80073b3b052fc24ecdb91b2e528cab6125754291461"
     }
 
     private fun background(invoke: Invoke, work: () -> JSObject) {

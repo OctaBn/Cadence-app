@@ -44,6 +44,8 @@ pub struct Resolved {
     pub headers: Vec<(String, String)>,
     pub mime: &'static str,
     pub size: Option<u64>,
+    /// Unix timestamp (seconds) after which YouTube's CDN stops pre-roll 403s.
+    pub available_at: Option<u64>,
     pub resolved_at: std::time::Instant,
     /// True when the official fallback copy answered instead of the bundled fork.
     pub from_official: bool,
@@ -91,7 +93,7 @@ impl YtDlp {
     pub async fn resolve(&self, video_id: &str, quality: Quality) -> Result<Resolved, String> {
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         // Only the selected audio stream has to cross the Android bridge.
-        let fields = "%(.{url,http_headers,ext,filesize})j";
+        let fields = "%(.{url,http_headers,ext,filesize,available_at})j";
         let args = ["--print", fields, "--no-playlist", "-f", quality.format(), &url];
         #[cfg(target_os = "android")]
         {
@@ -110,7 +112,7 @@ impl YtDlp {
         #[cfg(target_os = "android")]
         {
             let url = format!("https://www.youtube.com/watch?v={video_id}");
-            let fields = "%(.{url,http_headers,ext,filesize})j";
+            let fields = "%(.{url,http_headers,ext,filesize,available_at})j";
             let args = ["--print", fields, "--no-playlist", "-f", quality.format(), &url];
             self.resolve_official_only(&args).await
         }
@@ -142,6 +144,10 @@ impl YtDlp {
             headers,
             mime,
             size: info["filesize"].as_u64(),
+            available_at: info["available_at"]
+                .as_f64()
+                .filter(|t| t.is_finite() && *t > 0.0)
+                .map(|t| t.ceil() as u64),
             resolved_at: std::time::Instant::now(),
             from_official: false,
         })
