@@ -122,7 +122,7 @@ impl YtDlp {
     }
 
     pub(super) fn parse_stream(info: &Value) -> Result<Resolved, String> {
-        let stream_url = info["url"].as_str().ok_or("no stream URL in yt-dlp output")?;
+        let stream_url = info["url"].as_str().filter(|url| !url.trim().is_empty()).ok_or("no stream URL in yt-dlp output")?;
         let headers = info["http_headers"]
             .as_object()
             .map(|h| {
@@ -206,6 +206,12 @@ impl YtDlp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn blank_url_triggers_fallback() {
+        let err = YtDlp::parse_stream(&serde_json::json!({"url": " "})).err().unwrap();
+        assert!(official::retryable(&err));
+    }
 
     #[test]
     fn reads_selected_audio() {

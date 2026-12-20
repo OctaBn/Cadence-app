@@ -3,7 +3,7 @@
 //! beside it for songs the bundled one can't read (`official`).
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -37,6 +37,7 @@ pub struct YtDlp {
     version: OnceCell<String>,
     /// Last time `challenge-solver` was cleared on a fork solving error.
     last_cache_wipe: Mutex<Option<Instant>>,
+    cache_users: Arc<RwLock<()>>,
 }
 
 /// YouTube replaces its player every week or two; prepared copies of old
@@ -75,6 +76,7 @@ impl YtDlp {
             last_used: Mutex::new(None),
             version: OnceCell::new(),
             last_cache_wipe: Mutex::new(None),
+            cache_users: Arc::default(),
         }
         .trim_player_cache()
     }
@@ -186,15 +188,7 @@ impl YtDlp {
         if !self.official.worth_trying(&release.version) {
             return Ok(());
         }
-        let (sums, bytes) = official::download(http, &release).await?;
-        let sha256 = match official::expected_sha256(&release, &sums) {
-            Ok(s) => s,
-            Err(e) => {
-                eprintln!("official yt-dlp {} skipped: {e}", release.version);
-                self.official.mark_failed(&release.version);
-                return Ok(());
-            }
-        };
+        let (sha256, bytes) = official::download(http, &release).await?;
         let check = |part: PathBuf| async move {
             let archive = part.to_string_lossy().into_owned();
             let out = self.call(move |app| app.cadence_android().ytdlp_once(&["--version".into()], &archive)).await?;
@@ -305,7 +299,12 @@ impl YtDlp {
             .collect();
         let run = |args: Vec<String>| {
             let worker = self.worker.clone();
-            self.call(move |app| app.cadence_android().ytdlp(&args, worker.as_deref()))
+            let users = self.cache_users.clone();
+            self.call(move |app| {
+                // Hold this inside the blocking call even if the async caller goes away.
+                let _reader = users.read().unwrap();
+                app.cadence_android().ytdlp(&args, worker.as_deref())
+            })
         };
         let mut out = run(args.clone()).await?;
         // A prepared player that went bad would fail every song: drop it once
@@ -314,19 +313,20 @@ impl YtDlp {
         let solving = ["challenge", "signature", "requested format", "quickjs"].iter().any(|w| err.contains(w));
         if out.exit_code != 0
             && solving
-            && self.should_wipe_player_cache()
-            && std::fs::remove_dir_all(self.player_cache()).is_ok()
+            && self.try_wipe_player_cache()
         {
             out = run(args).await?;
         }
         super::parse_output(out.exit_code == 0, out.out.as_bytes(), &out.err)
     }
 
-    fn should_wipe_player_cache(&self) -> bool {
+    fn try_wipe_player_cache(&self) -> bool {
+        let Ok(_writer) = self.cache_users.try_write() else { return false };
         let mut last = self.last_cache_wipe.lock().unwrap();
         if last.is_some_and(|t| t.elapsed() < CACHE_WIPE_COOLDOWN) {
             return false;
         }
+        if std::fs::remove_dir_all(self.player_cache()).is_err() { return false; }
         *last = Some(Instant::now());
         true
     }

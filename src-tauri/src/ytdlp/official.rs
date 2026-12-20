@@ -187,11 +187,11 @@ impl Store {
     /// Whether `version` is worth downloading: one that failed its checks
     /// before would only fail again, so it waits for the next release.
     pub fn worth_trying(&self, version: &str) -> bool {
-        std::fs::read_to_string(self.dir.join("failed")).map_or(true, |v| v.trim() != version)
+        std::fs::read_to_string(self.dir.join("incompatible")).map_or(true, |v| v.trim() != version)
     }
 
     pub fn mark_failed(&self, version: &str) {
-        let _ = self.write_atomic("failed", version.as_bytes());
+        let _ = self.write_atomic("incompatible", version.as_bytes());
     }
 
     /// Checks `bytes` against `sha256` and puts them where `install` takes them from.
@@ -242,16 +242,10 @@ impl Store {
         let reported = check(part.clone()).await;
         let installed = match reported {
             Ok(v) if v.trim() == version => self.commit(version, &part),
-            Ok(v) => Err(InstallError::Permanent(format!("the new yt-dlp reported version {:?}", v.trim()))),
-            Err(e) => {
-                let lower = e.to_lowercase();
-                let msg = format!("the new yt-dlp doesn't run here: {e}");
-                if lower.contains("timed out") || lower.contains("didn't start") {
-                    Err(InstallError::Transient(msg))
-                } else {
-                    Err(InstallError::Permanent(msg))
-                }
-            }
+            Ok(v) if valid_version(v.trim()) => Err(InstallError::Permanent(format!("the new yt-dlp reported version {:?}", v.trim()))),
+            // Missing output or a bridge/process error doesn't establish incompatibility.
+            Ok(_) => Err(InstallError::Transient("no usable yt-dlp version returned".into())),
+            Err(e) => Err(InstallError::Transient(format!("couldn't check the new yt-dlp: {e}"))),
         };
         if installed.is_err() {
             let _ = std::fs::remove_file(&part);
@@ -332,7 +326,7 @@ pub fn expected_sha256(release: &Release, sums: &str) -> Result<String, String> 
     Ok(sha256)
 }
 
-/// Downloads `release`'s checksum file and zip. Errors here are the
+/// Returns the expected checksum and downloaded zip. Errors here are the
 /// network's, worth trying again later.
 pub async fn download(http: &reqwest::Client, release: &Release) -> Result<(String, Vec<u8>), String> {
     let failed = |e: reqwest::Error| format!("yt-dlp download failed: {e}");
@@ -345,6 +339,7 @@ pub async fn download(http: &reqwest::Client, release: &Release) -> Result<(Stri
         }
     }
     let sums = String::from_utf8(sums_bytes).map_err(|_| "yt-dlp's checksums weren't readable".to_string())?;
+    let sha256 = expected_sha256(release, &sums)?;
     let mut bytes = Vec::new();
     let mut body = get(http, &release.archive).await?.bytes_stream();
     while let Some(chunk) = body.next().await {
@@ -353,7 +348,7 @@ pub async fn download(http: &reqwest::Client, release: &Release) -> Result<(Stri
             return Err("the yt-dlp download is far too big".into());
         }
     }
-    Ok((sums, bytes))
+    Ok((sha256, bytes))
 }
 
 #[cfg(test)]
@@ -515,14 +510,12 @@ mod tests {
         }))
         .unwrap_err();
         assert!(damaged.message().contains("damaged") && !damaged.is_permanent() && !ran.get());
-        // A timeout is transient; a wrong version or bad copy is permanent.
-        let timed_out = block_on(store.install("2026.12.20", new, &sha(new), |_| async {
-            Err("ERROR: the official yt-dlp timed out".to_string())
-        }))
-        .unwrap_err();
-        assert!(!timed_out.is_permanent());
-        // Doesn't run on this phone, or isn't the version it claims to be.
-        assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Err("exit 1".to_string()) })).unwrap_err().is_permanent());
+        for result in [Err("exit 1"), Err("bridge disconnected"), Err("timed out"), Ok(""), Ok("partial output")] {
+            let error = block_on(store.install("2026.12.20", new, &sha(new), |_| async {
+                result.map(str::to_string).map_err(str::to_string)
+            })).unwrap_err();
+            assert!(!error.is_permanent());
+        }
         assert!(block_on(store.install("2026.12.20", new, &sha(new), |_| async { Ok("2026.11.01".to_string()) })).unwrap_err().is_permanent());
         assert!(block_on(store.install("../evil", new, &sha(new), |_| async { Ok("../evil".to_string()) })).unwrap_err().is_permanent());
         let (version, path) = store.current().unwrap();

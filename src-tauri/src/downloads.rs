@@ -396,7 +396,7 @@ impl Downloads {
             match piece {
                 podcasts::Piece::Partial { body, total } => {
                     if body.is_empty() {
-                        break;
+                        return Err(Some("The podcast sent an incomplete file.".into()));
                     }
                     file.write_all(&body).await.map_err(io)?;
                     pos += body.len() as u64;
@@ -418,7 +418,9 @@ impl Downloads {
                     self.progress(app, pos, Some(pos));
                     break;
                 }
-                podcasts::Piece::PastEnd { .. } => break,
+                // We stop as soon as the advertised size is reached. A 416
+                // here means the server refused bytes we still need.
+                podcasts::Piece::PastEnd { .. } => return Err(Some("The podcast sent an incomplete file.".into())),
             }
         }
         if pos == 0 {

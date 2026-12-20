@@ -11,14 +11,15 @@ import java.io.IOException
 import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Keeps one Python with yt-dlp loaded (src-tauri/src/ytdlp/worker.py), so a
  * song's lookup doesn't pay for starting Python and loading yt-dlp, a second
  * or more on a phone. It runs the copy youtubedl-android unpacked, set up the
- * way the library sets up its own runs (`YoutubeDL.executeImpl`). Anything
- * that goes wrong returns null, and the caller runs yt-dlp the library's way.
+ * way the library sets up its own runs (`YoutubeDL.executeImpl`). If it
+ * can't start, the caller runs yt-dlp the library's way.
  */
 internal object YtdlpWorker {
     private const val TAG = "CadenceYtdlp"
@@ -62,6 +63,11 @@ internal object YtdlpWorker {
             val result = try {
                 // Playlist imports can take a while; a worker that hangs longer is given up on.
                 reply.get(5, TimeUnit.MINUTES)
+            } catch (_: TimeoutException) {
+                // Don't rerun a hung request via the library, which has no timeout.
+                running.waiting.remove(id)
+                stopWorker(running)
+                return failure("the bundled yt-dlp timed out")
             } catch (e: Exception) {
                 running.waiting.remove(id)
                 stopWorker(running)
@@ -108,11 +114,8 @@ internal object YtdlpWorker {
         }
     }
 
-    private fun take(future: CompletableFuture<String>): String = try {
-        future.get(10, TimeUnit.SECONDS)
-    } catch (_: Exception) {
-        ""
-    }
+    private fun failure(message: String): JSObject =
+        JSObject().put("exitCode", 1).put("out", "").put("err", "ERROR: $message")
 
     /** The options the library adds to each of its runs. */
     private fun withRuntime(context: Context, args: List<String>): List<String> {
@@ -128,11 +131,10 @@ internal object YtdlpWorker {
      * minutes, like the worker.
      */
     fun runOnce(context: Context, archive: String, args: List<String>): JSObject {
-        val result = JSObject()
         val process = try {
             python(context, listOf(archive) + withRuntime(context, args)).start()
         } catch (e: IOException) {
-            return result.put("exitCode", 1).put("out", "").put("err", "ERROR: Python didn't start: ${e.message}")
+            return failure("Python didn't start: ${e.message}")
         }
         process.outputStream.close()
         // A thread each: one read waiting on the other could leave a pipe full.
@@ -140,14 +142,19 @@ internal object YtdlpWorker {
         val err = readAll(process.errorStream, "ytdlp-once-err")
         if (!waitFor(process, 5)) {
             kill(process)
-            return result.put("exitCode", 1).put("out", "").put("err", "ERROR: the official yt-dlp timed out")
+            return failure("the official yt-dlp timed out")
         }
         // Which copy answered, for the log; never the URLs it printed.
         Log.i(TAG, "official yt-dlp ${File(archive).name} exited with ${process.exitValue()}")
-        return result
-            .put("exitCode", process.exitValue())
-            .put("out", take(out))
-            .put("err", take(err))
+        // Never report a failed read as a successful --version with empty output.
+        return try {
+            CompletableFuture.allOf(out, err).get(10, TimeUnit.SECONDS)
+            JSObject().put("exitCode", process.exitValue()).put("out", out.get()).put("err", err.get())
+        } catch (_: TimeoutException) {
+            failure("reading official yt-dlp output timed out")
+        } catch (_: Exception) {
+            failure("couldn't read official yt-dlp output")
+        }
     }
 
     private fun readAll(stream: java.io.InputStream, name: String): CompletableFuture<String> {
@@ -156,7 +163,7 @@ internal object YtdlpWorker {
             try {
                 text.complete(stream.bufferedReader().readText())
             } catch (e: IOException) {
-                text.complete("")
+                text.completeExceptionally(e)
             }
         }, name).start()
         return text
@@ -171,7 +178,7 @@ internal object YtdlpWorker {
             environment().apply {
                 put("LD_LIBRARY_PATH", "$python/usr/lib:$packages/ffmpeg/usr/lib:$packages/aria2c/usr/lib")
                 put("SSL_CERT_FILE", "$python/usr/etc/tls/cert.pem")
-                put("PATH", System.getenv("PATH") + ":" + lib)
+                put("PATH", System.getenv("PATH")?.takeIf { it.isNotBlank() }?.let { "$it:$lib" } ?: lib)
                 put("PYTHONHOME", "$python/usr")
                 put("HOME", "$python/usr")
                 put("TMPDIR", context.cacheDir.absolutePath)

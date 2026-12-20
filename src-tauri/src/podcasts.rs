@@ -637,6 +637,21 @@ async fn fetch_range(http: &reqwest::Client, url: &str, start: u64, end: u64) ->
     fetch_range_from(http, url, start, end).await.map(|(piece, _)| piece)
 }
 
+/// A redirect may now point to a different file. Never append a range
+/// starting at the wrong offset, or accept a truncated response as complete.
+fn episode_range(header: &str, start: u64, end: u64) -> Option<(usize, u64)> {
+    let (unit, range) = header.split_once(' ')?;
+    let (bounds, total) = range.split_once('/')?;
+    let (first, last) = bounds.split_once('-')?;
+    let first = first.parse::<u64>().ok()?;
+    let last = last.parse::<u64>().ok()?;
+    let total = total.parse::<u64>().ok()?;
+    if !unit.eq_ignore_ascii_case("bytes") || first != start || last < start || last > end || last >= total {
+        return None;
+    }
+    Some((usize::try_from(last - start + 1).ok()?, total))
+}
+
 /// Returns the piece and the URL it came from after redirects.
 async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u64) -> Result<(Piece, String), String> {
     use futures_util::StreamExt;
@@ -663,7 +678,7 @@ async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u6
         if start > 0 {
             return Err("The podcast's server can't skip ahead in this episode.".into());
         }
-        if resp.content_length().is_some_and(|n| n as usize > MAX_WHOLE_EPISODE) {
+        if resp.content_length().is_some_and(|n| n > MAX_WHOLE_EPISODE as u64) {
             return Err("The podcast's server doesn't support partial downloads for this episode.".into());
         }
         let mut body = Vec::new();
@@ -676,14 +691,12 @@ async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u6
         }
         return Ok((Piece::Whole { body }, landed));
     }
-    let total = resp
+    let (want, total) = resp
         .headers()
         .get(reqwest::header::CONTENT_RANGE)
         .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.rsplit('/').next())
-        .and_then(|v| v.parse::<u64>().ok())
-        .ok_or("The podcast's server didn't say how big the episode is.")?;
-    let want = (end - start + 1) as usize;
+        .and_then(|header| episode_range(header, start, end))
+        .ok_or("The podcast's server sent an invalid byte range.")?;
     let mut body = Vec::with_capacity(want.min(4 << 20));
     let mut stream = resp.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -693,12 +706,25 @@ async fn fetch_range_from(http: &reqwest::Client, url: &str, start: u64, end: u6
             break;
         }
     }
+    if body.len() != want {
+        return Err("The podcast sent an incomplete file.".into());
+    }
     Ok((Piece::Partial { body, total }, landed))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn episode_ranges_must_match_the_requested_offset_and_file_size() {
+        assert_eq!(episode_range("bytes 8-11/12", 8, 15), Some((4, 12)));
+        assert_eq!(episode_range("bytes 8-10/20", 8, 15), Some((3, 20)));
+        assert_eq!(episode_range("bytes 0-7/20", 8, 15), None);
+        assert_eq!(episode_range("bytes 8-15/15", 8, 15), None);
+        assert_eq!(episode_range("bytes 8-7/20", 8, 15), None);
+        assert_eq!(episode_range("bytes 8-16/20", 8, 15), None);
+    }
 
     const FEED: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:content="http://purl.org/rss/1.0/modules/content/">

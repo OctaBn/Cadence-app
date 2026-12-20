@@ -109,9 +109,19 @@ pub struct StreamCache {
 
 impl StreamCache {
     fn lookup(&self, key: (String, Quality)) -> Arc<OnceCell<Cached>> {
+        self.lookup_or_replace(key, None)
+    }
+
+    fn lookup_or_replace(&self, key: (String, Quality), rejected: Option<&Arc<Resolved>>) -> Arc<OnceCell<Cached>> {
         let mut map = self.map.lock().unwrap();
         let now = now_secs();
         map.retain(|_, entry| entry.reusable(now));
+        if let Some(rejected) = rejected {
+            // Evict the rejected stream and reserve the replacement cell in one lock.
+            if map.get(&key).and_then(|e| e.cell.get()).is_some_and(|c| Arc::ptr_eq(&c.stream, rejected)) {
+                map.remove(&key);
+            }
+        }
         if let Some(entry) = map.get_mut(&key) {
             entry.used = Instant::now();
             return entry.cell.clone();
@@ -133,25 +143,37 @@ impl StreamCache {
         Ok(cached.stream.clone())
     }
 
-    /// Resolves `id` via the official fallback copy once (if installed) and
-    /// stores it in the cache. Returns `Ok(None)` when no official copy exists.
-    pub async fn get_official(&self, ytdlp: &YtDlp, id: &str, quality: Quality) -> Result<Option<Arc<Resolved>>, String> {
-        let Some(resolved) = ytdlp.resolve_official(id, quality).await? else {
-            return Ok(None);
-        };
-        let cached = Cached::new(resolved);
-        let stream = cached.stream.clone();
-        let cell = self.lookup((id.to_string(), quality));
-        let _ = cell.set(cached);
-        Ok(Some(stream))
+    /// Atomically replaces `rejected` and resolves `id` via the official
+    /// fallback copy once (if installed). Returns `Ok(None)` when no official copy exists.
+    pub async fn get_official(
+        &self,
+        ytdlp: &YtDlp,
+        id: &str,
+        quality: Quality,
+        rejected: &Arc<Resolved>,
+    ) -> Result<Option<Arc<Resolved>>, String> {
+        // Evict the failed stream and reserve the fallback cell in one lock.
+        let cell = self.lookup_or_replace((id.to_string(), quality), Some(rejected));
+        match cell.get_or_try_init(|| async {
+            ytdlp.resolve_official(id, quality).await.map_err(Some)?.map(Cached::new).ok_or(None)
+        }).await {
+            Ok(cached) => Ok(Some(cached.stream.clone())),
+            Err(None) => Ok(None),
+            Err(Some(e)) => Err(e),
+        }
     }
 
     pub fn contains(&self, id: &str, quality: Quality) -> bool {
         self.map.lock().unwrap().get(&(id.to_string(), quality)).is_some_and(|e| e.reusable(now_secs()))
     }
 
-    fn invalidate(&self, id: &str, quality: Quality) {
-        self.map.lock().unwrap().remove(&(id.to_string(), quality));
+    fn invalidate(&self, id: &str, quality: Quality, rejected: &Arc<Resolved>) {
+        // A late 403 must not evict another request's pending or successful retry.
+        let mut map = self.map.lock().unwrap();
+        let key = (id.to_string(), quality);
+        if map.get(&key).and_then(|e| e.cell.get()).is_some_and(|c| Arc::ptr_eq(&c.stream, rejected)) {
+            map.remove(&key);
+        }
     }
 }
 
@@ -500,26 +522,27 @@ async fn fetch_youtube_inner(
             if age >= URL_DEAD && !stale_refreshed {
                 stale_refreshed = true;
                 fresh_retries = 0;
-                state.streams.invalidate(id, quality);
+                state.streams.invalidate(id, quality, &stream);
                 continue;
             }
             if !stream.from_official && fork_reresolves < MAX_FORK_RERESOLVES {
                 fork_reresolves += 1;
                 fresh_retries = 0;
-                state.streams.invalidate(id, quality);
+                state.streams.invalidate(id, quality, &stream);
                 continue;
             }
             // A fresh fork URL still returning 403 may have a broken signature; try official once.
             if !stream.from_official && !tried_official {
                 tried_official = true;
-                fresh_retries = 0;
-                state.streams.invalidate(id, quality);
-                if let Some(official) = state.streams.get_official(&state.ytdlp, id, quality).await.map_err(bad_gateway)? {
+                if let Some(official) = state.streams.get_official(&state.ytdlp, id, quality, &stream).await.map_err(bad_gateway)? {
+                    fresh_retries = 0;
                     next_stream = Some(official);
                     continue;
                 }
             }
             if backoff_attempts < MAX_BACKOFF_ATTEMPTS {
+                // With no installed fallback, retry this URL, not a third fork lookup.
+                next_stream = Some(stream);
                 backoff_attempts += 1;
                 tokio::time::sleep(Duration::from_millis(500 * u64::from(backoff_attempts))).await;
                 continue;
@@ -767,8 +790,20 @@ mod stream_tests {
         assert!(ready.set(Cached::new(stream("https://cdn/video"))).is_ok());
         assert!(Arc::ptr_eq(&ready, &cache.lookup(key.clone())));
         assert!(!cache.contains("video", Quality::High));
-        cache.invalidate("video", Quality::Normal);
+        let rejected = &ready.get().unwrap().stream;
+        cache.invalidate("video", Quality::Normal, rejected);
         assert!(!cache.contains("video", Quality::Normal));
+        let retry = cache.lookup(key.clone());
+        cache.invalidate("video", Quality::Normal, rejected);
+        assert!(Arc::ptr_eq(&retry, &cache.lookup(key.clone())));
+        assert!(retry.set(Cached::new(stream("https://cdn/replacement"))).is_ok());
+        cache.invalidate("video", Quality::Normal, rejected);
+        assert!(Arc::ptr_eq(&retry, &cache.lookup(key.clone())));
+        // Atomic replace swaps the matching stream in one lock, without evicting a newer one.
+        let replacement = &retry.get().unwrap().stream;
+        let swapped = cache.lookup_or_replace(key.clone(), Some(replacement));
+        assert!(!Arc::ptr_eq(&retry, &swapped));
+        assert!(Arc::ptr_eq(&swapped, &cache.lookup_or_replace(key, Some(rejected))));
     }
 
     #[test]

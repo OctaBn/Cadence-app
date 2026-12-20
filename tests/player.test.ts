@@ -32,6 +32,90 @@ beforeEach(() => {
   mock.timers.enable({ apis: ["setTimeout"] });
 });
 
+test("YouTube network errors keep the selected song and Play reloads its failed source", async (t) => {
+  const probe = t.mock.method(globalThis, "fetch", async () => new Response("No address associated with hostname", { status: 502 }));
+  const p = new Player();
+  p.playList([song("A"), song("B")], 0);
+  const el = p.audio;
+  el.currentTime = 37;
+  Object.defineProperty(el, "error", { value: { code: 2 } });
+  el.dispatchEvent(new Event("error"));
+  mock.timers.tick(1500);
+  await tick();
+  mock.timers.tick(3000);
+  assert.equal(p.index, 0);
+  assert.equal(p.playing, false);
+  assert.equal(probe.mock.callCount(), 1);
+  p.play();
+  assert.equal(el.currentTime, 0);
+  el.dispatchEvent(new Event("loadedmetadata"));
+  assert.equal(el.currentTime, 37);
+  assert.equal(p.playing, true);
+});
+
+test("YouTube verification and request failures don't leak technical details or advance the queue", async (t) => {
+  let reason = "";
+  t.mock.method(globalThis, "fetch", async () => new Response(reason, { status: 502 }));
+  const p = new Player();
+  let message = "";
+  p.addEventListener("error", (e) => { message = (e as CustomEvent<string>).detail; });
+  for (const [failure, expected] of [
+    ["Sign in to confirm you’re not a bot. Use --cookies", /verification/],
+    ["error sending request for url https:\/\/cdn.invalid", /connection/],
+  ] as const) {
+    reason = failure;
+    p.playList([song("A"), song("B")], 0);
+    p.audio.dispatchEvent(new Event("error"));
+    mock.timers.tick(1500);
+    await tick();
+    mock.timers.tick(3000);
+    assert.match(message, expected);
+    assert.doesNotMatch(message, /cookies|https/);
+    assert.equal(p.index, 0);
+  }
+});
+
+test("a recovered stream retries once and a failed retry doesn't skip", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("ok"));
+  const p = new Player();
+  p.playList([song("A"), song("B")], 0);
+  for (const playing of [true, false]) {
+    p.audio.dispatchEvent(new Event("error"));
+    mock.timers.tick(1500);
+    await tick();
+    mock.timers.tick(3000);
+    assert.equal(p.playing, playing);
+    assert.equal(p.index, 0);
+  }
+});
+
+test("a delayed error can't skip a new play of the same track", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => new Response("Private video", { status: 502 }));
+  const p = new Player();
+  p.playList([song("A"), song("B")], 0);
+  for (const replay of [true, false]) {
+    p.audio.dispatchEvent(new Event("error"));
+    mock.timers.tick(1500);
+    await tick();
+    if (replay) p.jump(0);
+    mock.timers.tick(1500);
+    assert.equal(p.index, replay ? 0 : 1);
+  }
+});
+
+test("pause cancels a pending retry", async (t) => {
+  const response = held<Response>();
+  t.mock.method(globalThis, "fetch", () => response.promise);
+  const p = new Player();
+  p.playList([song("A"), song("B")], 0);
+  p.audio.dispatchEvent(new Event("error"));
+  mock.timers.tick(1500);
+  p.pause();
+  response.settle(new Response("ok"));
+  await tick();
+  assert.equal(p.playing, false);
+});
+
 // ---- 1. Clear and Undo keep the playing song ----------------------------------------
 
 test("Clear keeps the playing song, and Undo brings back the rest without restarting it", () => {

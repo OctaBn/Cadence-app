@@ -88,6 +88,8 @@ export class Player extends EventTarget {
    */
   private unshuffled: Track[] | null = null;
   private errorStreak = 0;
+  /** A delayed probe or skip belongs to a single playback attempt, even on repeat. */
+  private attempt = 0;
   /** The song given a second go after its stream failed, this play (`onError`). */
   private retried: string | null = null;
   private warmed = new Map<string, number>();
@@ -178,6 +180,7 @@ export class Player extends EventTarget {
     el.addEventListener(
       "playing",
       live(() => {
+        this.attempt++;
         this.setLoading(false);
         this.errorStreak = 0;
         this.scheduleNext();
@@ -418,12 +421,16 @@ export class Player extends EventTarget {
     void this.ensureGraph();
     this.fadeTo(this.audio, this.fadePause ? 0 : 1, 0);
     if (this.fadePause) this.fadeTo(this.audio, 1, PAUSE_FADE);
-    // After a restart the restored queue has no source loaded yet.
+    // A media element with an error can't resume until its source is loaded again.
     if (!this.audio.src) this.load(this.index, true);
-    else void this.audio.play().catch(() => {});
+    else if (this.audio.error) {
+      this.retried = null;
+      this.reloadTrack(this.current);
+    } else void this.audio.play().catch(() => {});
   }
 
   pause() {
+    this.attempt++;
     // A song still fading out under a crossfade stops too.
     if (!this.spare.paused) this.release(this.spare);
     const a = this.audio;
@@ -767,6 +774,7 @@ export class Player extends EventTarget {
     if (remember && this.index >= 0 && this.index !== i) this.history.push(this.index);
     this.index = this.queuedAfter(i);
     // Each play of a song may get one second go (onError).
+    this.attempt++;
     this.retried = null;
     // Once it plays, a queued song is just part of the list.
     this.queued.delete(track);
@@ -889,12 +897,38 @@ export class Player extends EventTarget {
     })();
   }
 
+  private reloadTrack(track: Track) {
+    const attempt = ++this.attempt;
+    const el = this.audio;
+    const at = el.currentTime;
+    el.src = streamUrl(track);
+    if (at > 0) {
+      el.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (this.attempt === attempt && this.current === track && this.audio === el) el.currentTime = at;
+        },
+        { once: true },
+      );
+    }
+    this.setLoading(true);
+    el.play().catch(() => {});
+  }
+
   private async onError() {
     const track = this.current;
     if (!track || !this.audio.src) return;
-    this.setLoading(false);
+    const attempt = ++this.attempt;
+    const current = () => this.attempt === attempt && this.current === track;
+    const youtube = track.id.startsWith("yt:");
     // A failed element still reports itself as playing; make the UI agree.
     this.audio.pause();
+    this.setLoading(false);
+    // Let a brief network interruption clear before our one diagnostic request.
+    if (youtube) {
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      if (!current()) return;
+    }
     // The media element hides the reason; ask the stream endpoint directly.
     let message = "This track could not be played.";
     let works = false;
@@ -905,33 +939,31 @@ export class Player extends EventTarget {
     } catch {
       /* keep the generic message */
     }
-    if (this.current !== track) return;
+    if (!current()) return;
     // Asked again, the stream answered (YouTube sometimes refuses a new link
     // for a while): give the song one more go instead of skipping it.
     if (works && this.retried !== track.id) {
       this.retried = track.id;
-      const at = this.audio.currentTime;
-      const el = this.audio;
-      el.src = streamUrl(track);
-      if (at > 0) {
-        el.addEventListener(
-          "loadedmetadata",
-          () => {
-            if (this.current === track && this.audio === el) el.currentTime = at;
-          },
-          { once: true },
-        );
-      }
-      this.setLoading(true);
-      el.play().catch(() => {});
+      this.reloadTrack(track);
       return;
+    }
+    if (youtube) {
+      if (/confirm you['’]re not a bot/i.test(message)) {
+        message = "YouTube requires verification. Try again later.";
+      } else if (/no address associated|network is unreachable|error sending request|connection reset|timed out|name resolution/i.test(message)) {
+        message = "Check your connection, then press Play to retry.";
+      } else if (/https?:\/\//i.test(message)) {
+        // Never show signed stream URLs or yt-dlp command-line instructions.
+        message = "YouTube couldn't play this song. Press Play to retry.";
+      }
     }
     this.emit("error", `${track.title}: ${message}`);
     this.errorStreak++;
-    // Skipping ahead cannot help when YouTube playback is not set up at all.
-    const fatal = /not installed/i.test(message);
-    if (!fatal && this.errorStreak < 3 && this.upcomingIndex() >= 0) {
-      setTimeout(() => this.current === track && this.advance(false), 1500);
+    // A network, CDN or extractor failure can affect every song. Leave the
+    // user's selection in place unless this particular video is unavailable.
+    const unavailable = /private video|video unavailable|video has been removed|members-only|not available in your country/i;
+    if ((!youtube || unavailable.test(message)) && this.errorStreak < 3 && this.upcomingIndex() >= 0) {
+      setTimeout(() => current() && this.advance(false), 1500);
     }
   }
 
