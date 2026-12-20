@@ -143,17 +143,31 @@ function artHtml(track: Track, size: "sm" | "lg" = "sm"): string {
 
 /** Row markup; `offset` is the index of the first track within its list.
  *  With `removeTitle`, an X that removes the row takes the place of ⋮. */
-function trackRows(tracks: Track[], offset = 0, removeTitle?: string, handle = false): string {
+function trackRows(
+  tracks: Track[],
+  offset = 0,
+  removeTitle?: string,
+  handle = false,
+  rowOpts?: { showPlays?: boolean; linkArtist?: boolean },
+): string {
+  const showPlays = Boolean(rowOpts?.showPlays);
+  const linkArtist = rowOpts?.linkArtist !== false;
   return tracks
     .map((t, j) => {
       const i = offset + j;
       const isLiked = liked.has(t.id);
       const gone = unavailable(t);
+      const sub =
+        showPlays && t.plays
+          ? esc(t.plays)
+          : linkArtist
+            ? artistLinks(t, "Unknown artist")
+            : esc(t.artist || "Unknown artist");
       return `<div class="track ${gone ? "unavailable" : ""} ${t.id === player.current?.id ? "playing" : ""}" data-i="${i}" data-id="${esc(t.id)}">
         <div class="track-art">${artHtml(t)}<span class="track-play">${icon("play", 20)}</span></div>
         <div class="track-main">
           <div class="track-title">${esc(t.title)}</div>
-          <div class="track-artist"><span class="dl-slot">${gone ? `<span class="dl" title="Not downloaded">${icon("cloudOff", 14)}</span>` : downloadBadge(t.id)}</span>${artistLinks(t, "Unknown artist")}</div>
+          <div class="track-artist"><span class="dl-slot">${gone ? `<span class="dl" title="Not downloaded">${icon("cloudOff", 14)}</span>` : downloadBadge(t.id)}</span>${sub}</div>
         </div>
         <div class="track-album">${linked(t.album, albumTarget(t))}</div>
         <span class="np-bars" title="Playing"><i></i><i></i><i></i></span>
@@ -301,6 +315,10 @@ interface ListOptions {
   /** A short list outside the page (under the full-screen player): it doesn't
    *  take over the page's paging, and its songs aren't looked up ahead. */
   aside?: boolean;
+  /** Show total plays instead of the artist name under each song (artist pages). */
+  showPlays?: boolean;
+  /** Make artist names clickable links to the artist page (default true). */
+  linkArtist?: boolean;
 }
 
 /** Removes track-list interaction handlers when a container switches to other content. */
@@ -333,7 +351,13 @@ function mountTrackList(el: HTMLElement, tracks: Track[], opts: ListOptions = {}
     while (shown < tracks.length) {
       const bottom = el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
       if (shown > 0 && bottom > 1200) break;
-      el.insertAdjacentHTML("beforeend", trackRows(tracks.slice(shown, shown + PAGE), shown, opts.remove?.title, handles));
+      el.insertAdjacentHTML(
+        "beforeend",
+        trackRows(tracks.slice(shown, shown + PAGE), shown, opts.remove?.title, handles, {
+          showPlays: opts.showPlays,
+          linkArtist: opts.linkArtist,
+        }),
+      );
       shown = Math.min(tracks.length, shown + PAGE);
     }
   };
@@ -1203,14 +1227,23 @@ function bindPhone() {
     showOutput(out);
   };
   void api.audioOutput().then((out) => out && !pushed && showOutput(out), () => {});
-  $("#now-out").onclick = $("#np-out").onclick = () => void api.pickAudioOutput().catch((e) => toast(String(e), "error"));
+  $("#now-out").onclick = $("#np-out").onclick = (e) => {
+    e.stopPropagation();
+    void api.pickAudioOutput().catch((err) => toast(String(err), "error"));
+  };
   // Tapping the bar (anywhere but its buttons) opens the full-screen player.
   // A tap on the artist or album in the full-screen player has just closed
   // it to show their page; that tap must not open it again.
+  // Check composedPath() as well as closest(): buttons like Play/Pause swap
+  // their SVG icon synchronously inside onclick, detaching e.target before the
+  // event bubbles here.
   $(".player").addEventListener("click", (e) => {
     const bar = $(".player");
     const on = e.target as HTMLElement;
-    if (!bar.classList.contains("expanded") && !on.closest("button, [data-go]") && !justSwiped()) {
+    const onControl =
+      on.closest("button, [data-go]") ||
+      e.composedPath().some((n) => n instanceof Element && n.matches("button, [data-go]"));
+    if (!bar.classList.contains("expanded") && !onControl && !justSwiped()) {
       setNowPlayingOpen(true);
     }
   });
@@ -2150,6 +2183,7 @@ async function renderLiked() {
     if (!list.length) return void (el.innerHTML = emptyState("search", "No songs match", "Try another word."));
     mountTrackList(el, shown, {
       from,
+      linkArtist: false,
       swipeLeft: {
         label: "Unlike",
         icon: "unlike",
@@ -2682,7 +2716,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
     return {
       markup,
       mount: () => {
-        if (a.topSongs.length) mountTrackList($("#page-list"), a.topSongs, { from: a.name });
+        if (a.topSongs.length) mountTrackList($("#page-list"), a.topSongs, { from: a.name, showPlays: true, linkArtist: false });
         bindHero(a.topSongs, a.name);
         bindFollow({ id: a.id, name: a.name, thumbnail: a.thumbnail });
         document.querySelector<HTMLElement>('[data-hero="more"]')?.addEventListener("click", (e) =>
@@ -2739,7 +2773,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
         hero({ art: artUrl(tracks.find((t) => t.thumbnail)), fallback: "playlist", label, title: name, meta: meta.filter(Boolean).join(" · "), tracks, extra }) +
         list,
       mount: () => {
-        if (tracks.length) mountTrackList($("#page-list"), tracks, { from: name });
+        if (tracks.length) mountTrackList($("#page-list"), tracks, { from: name, linkArtist: false });
         else $("#page-list").innerHTML = emptyState("playlist", "None of these songs were found", "They may have been taken off YouTube Music.");
         bindHero(tracks, name);
         const save = document.querySelector<HTMLButtonElement>('[data-hero="save"]');
@@ -2775,6 +2809,7 @@ async function pageHtml(p: Page): Promise<{ markup: string; mount: () => void }>
           if (!list.length) return void (el.innerHTML = emptyState("search", "No songs match", "Try another word."));
           mountTrackList(el, shown, {
             from: pl.name,
+            linkArtist: false,
             menu: (i) => [{ label: "Remove from this playlist", icon: "trash", run: () => save(without(i)) }],
             swipeLeft: {
               label: "Remove",
@@ -5605,18 +5640,43 @@ function bindPlayerBar() {
   document.querySelectorAll<HTMLElement>("[data-icon]").forEach((el) => {
     el.insertAdjacentHTML("afterbegin", icon(el.dataset.icon as IconName, el.classList.contains("nav-item") ? 20 : 22));
   });
-  $("#btn-play").onclick = () => player.toggle();
-  $("#btn-next").onclick = () => (isEpisode(player.current) ? skipBy(30) : player.next());
-  $("#btn-prev").onclick = () => (isEpisode(player.current) ? skipBy(-15) : player.prev());
+  $("#btn-play").onclick = (e) => {
+    e.stopPropagation();
+    player.toggle();
+  };
+  $("#btn-next").onclick = (e) => {
+    e.stopPropagation();
+    isEpisode(player.current) ? skipBy(30) : player.next();
+  };
+  $("#btn-prev").onclick = (e) => {
+    e.stopPropagation();
+    isEpisode(player.current) ? skipBy(-15) : player.prev();
+  };
   $("#btn-shuffle").onclick = (e) => {
+    e.stopPropagation();
     if (isEpisode(player.current)) return speedMenu(e);
     cycleShuffle();
   };
-  $("#btn-repeat").onclick = () => player.cycleRepeat();
-  $("#btn-queue").onclick = () => toggleSidePanel("queue");
-  $("#btn-lyrics").onclick = () => toggleSidePanel("lyrics");
-  $("#btn-eq").onclick = () => setEqOpen(Boolean($("#eq-panel").hidden));
-  $("#now-like").onclick = () => player.current && void toggleLike(player.current);
+  $("#btn-repeat").onclick = (e) => {
+    e.stopPropagation();
+    player.cycleRepeat();
+  };
+  $("#btn-queue").onclick = (e) => {
+    e.stopPropagation();
+    toggleSidePanel("queue");
+  };
+  $("#btn-lyrics").onclick = (e) => {
+    e.stopPropagation();
+    toggleSidePanel("lyrics");
+  };
+  $("#btn-eq").onclick = (e) => {
+    e.stopPropagation();
+    setEqOpen(Boolean($("#eq-panel").hidden));
+  };
+  $("#now-like").onclick = (e) => {
+    e.stopPropagation();
+    player.current && void toggleLike(player.current);
+  };
 
   const seek = $<HTMLInputElement>("#seek");
   seek.addEventListener("input", () => {

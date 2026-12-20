@@ -471,13 +471,20 @@ pub async fn fetch_youtube(
     fetch_youtube_inner(state, id, quality, start, req_end, false).await
 }
 
-fn fresh_retry_window(stream: &Resolved, now: u64) -> Duration {
-    let server_wait = stream
+/// Whether a fresh URL receiving 403/410 is still within its warmup window:
+/// always at least `URL_FRESH` (7 s), and extended up to `MAX_AVAILABLE_WAIT`
+/// (12 s) while YouTube's `available_at` timestamp (plus a 1 s cushion) has
+/// not passed yet. Never compares `age` against a shrinking remaining wait.
+fn within_fresh_window(stream: &Resolved, age: Duration, now: u64) -> bool {
+    if age < URL_FRESH {
+        return true;
+    }
+    if age >= MAX_AVAILABLE_WAIT {
+        return false;
+    }
+    stream
         .available_at
-        .and_then(|t| t.checked_sub(now))
-        .map(|secs| Duration::from_secs(secs.saturating_add(1)).min(MAX_AVAILABLE_WAIT))
-        .unwrap_or(Duration::ZERO);
-    URL_FRESH.max(server_wait)
+        .is_some_and(|avail| now < avail.saturating_add(1))
 }
 
 async fn fetch_youtube_inner(
@@ -524,7 +531,7 @@ async fn fetch_youtube_inner(
         let status = resp.status();
         if (status == 403 || status == 410) && !probe {
             let age = stream.resolved_at.elapsed();
-            if age < fresh_retry_window(&stream, now_secs()) && fresh_retries < MAX_FRESH_RETRIES {
+            if within_fresh_window(&stream, age, now_secs()) && fresh_retries < MAX_FRESH_RETRIES {
                 fresh_retries += 1;
                 tokio::time::sleep(FRESH_RETRY).await;
                 continue;
@@ -831,13 +838,22 @@ mod stream_tests {
     }
 
     #[test]
-    fn fresh_retry_window_respects_available_at_with_cap() {
+    fn within_fresh_window_handles_long_preroll_missing_and_far_future() {
+        // Missing available_at: retries up to URL_FRESH (7s), then falls back.
         let mut s = stream("https://cdn/video");
-        assert_eq!(fresh_retry_window(&s, 1000), URL_FRESH);
+        assert!(within_fresh_window(&s, Duration::from_secs(6), 1006));
+        assert!(!within_fresh_window(&s, Duration::from_secs(7), 1007));
+
+        // URL ready at 9s: at 7s and 9s it must still retry (not drop at 7s),
+        // and a persistent 403 at 10s (past available_at + 1s) must reach fallback.
         s.available_at = Some(1009);
-        assert_eq!(fresh_retry_window(&s, 1000), Duration::from_secs(10));
-        // Far-future timestamps (e.g. clock skew) must be bounded.
+        assert!(within_fresh_window(&s, Duration::from_secs(7), 1007));
+        assert!(within_fresh_window(&s, Duration::from_secs(9), 1009));
+        assert!(!within_fresh_window(&s, Duration::from_secs(10), 1010));
+
+        // Far-future timestamps (e.g. clock skew) are bounded at MAX_AVAILABLE_WAIT (12s).
         s.available_at = Some(9999);
-        assert_eq!(fresh_retry_window(&s, 1000), MAX_AVAILABLE_WAIT);
+        assert!(within_fresh_window(&s, Duration::from_secs(11), 1011));
+        assert!(!within_fresh_window(&s, Duration::from_secs(12), 1012));
     }
 }

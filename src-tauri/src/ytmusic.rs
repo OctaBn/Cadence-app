@@ -131,6 +131,7 @@ fn parse_item(r: &Value) -> Option<Track> {
     let mut album = None;
     let mut album_id = None;
     let mut duration = None;
+    let mut plays = None;
     let mut loose = Vec::new();
     let detail_runs = cols.iter().skip(1).flat_map(runs);
     let fixed_runs = r["fixedColumns"]
@@ -159,7 +160,9 @@ fn parse_item(r: &Value) -> Option<Track> {
             album_id = Some(browse.to_string());
         } else if let Some(d) = parse_duration(text) {
             duration = Some(d);
-        } else if !matches!(text, "Song" | "Video" | "Episode") && !text.ends_with(" plays") {
+        } else if text.ends_with(" plays") || text.ends_with(" play") {
+            plays = Some(text.to_string());
+        } else if !matches!(text, "Song" | "Video" | "Episode") {
             loose.push(text.to_string());
         }
     }
@@ -185,6 +188,7 @@ fn parse_item(r: &Value) -> Option<Track> {
         album_id,
         artist_id,
         artists,
+        plays,
     })
 }
 
@@ -464,6 +468,7 @@ fn parse_panel_item(r: &Value) -> Option<Track> {
         album_id,
         artist_id,
         artists,
+        plays: None,
     })
 }
 
@@ -848,6 +853,7 @@ mod tests {
         // Rows borrow the album's cover, name, link and artist.
         assert_eq!((t.title.as_str(), t.artist.as_str(), t.duration), ("Give Life Back to Music", "Daft Punk", Some(276.0)));
         assert_eq!(t.album_id.as_deref(), Some("MPREb_x"));
+        assert_eq!(t.plays.as_deref(), Some("12M plays"));
         assert_eq!(t.thumbnail.as_deref(), Some("https://lh3.googleusercontent.com/x=w400-h400-l90-rj"));
     }
 

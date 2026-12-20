@@ -15,6 +15,8 @@ export interface Track {
   /** Each artist of a song with several, with their page id when they have
    *  one. Songs saved before this existed lack it. */
   artists?: { name: string; id: string | null }[];
+  /** Total play count label from YouTube Music (e.g. "12M plays"), when present. */
+  plays?: string | null;
 }
 
 /** What a Cadence link shares (share.rs). Ids are YouTube's own, without `yt:`. */

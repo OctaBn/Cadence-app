@@ -46,6 +46,9 @@ pub struct Track {
     /// local files and for songs saved before this existed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub artists: Vec<TrackArtist>,
+    /// Total play count label from YouTube Music (e.g. "12M plays"), when present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plays: Option<String>,
 }
 
 /// One of a song's artists; `id` is their YouTube Music page (`UC…`), if
