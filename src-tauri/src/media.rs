@@ -65,9 +65,14 @@ struct Cached {
 
 impl Cached {
     fn new(stream: Resolved) -> Self {
-        // A link that already looks expired means the phone's clock is off:
-        // go by the cache's own timer instead of refetching every time.
-        let expiry = url_expiry(&stream.url).filter(|&t| t > now_secs().saturating_add(60));
+        Self::fetched_at(stream, now_secs())
+    }
+
+    /// A link already expired when yt-dlp handed it out means the phone's
+    /// clock is off: go by the cache's own timer instead of refetching every
+    /// time. One about to expire keeps its time, so `fresh` turns it down.
+    fn fetched_at(stream: Resolved, now: u64) -> Self {
+        let expiry = url_expiry(&stream.url).filter(|&t| t > now);
         Self { stream: Arc::new(stream), expiry }
     }
 
@@ -151,12 +156,19 @@ mod stream_tests {
 
     #[test]
     fn checks_expiry_with_a_minute_to_spare() {
-        let now = now_secs();
-        let cached = Cached::new(stream(&format!("https://cdn/video?id=1&expire={}&itag=2", now + 300)));
+        let now = 1_800_000_000;
+        let link = |expire: u64| stream(&format!("https://cdn/video?id=1&expire={expire}&itag=2"));
+        let cached = Cached::fetched_at(link(now + 300), now);
         assert!(cached.fresh(now + 239));
         assert!(!cached.fresh(now + 240));
+        // Under a minute left: looked up again at once, not kept for hours.
+        assert!(!Cached::fetched_at(link(now + 30), now).fresh(now));
+        assert!(!Cached::fetched_at(link(now + 60), now).fresh(now));
+        assert!(Cached::fetched_at(link(now + 61), now).fresh(now));
         // A clock far ahead of YouTube's must not expire every link at once.
-        assert!(Cached::new(stream("https://cdn/video?expire=300")).fresh(now));
+        assert!(Cached::fetched_at(link(now), now).fresh(now));
+        assert!(Cached::fetched_at(link(300), now).fresh(now));
+        assert!(Cached::new(link(300)).fresh(now_secs()));
         assert_eq!(url_expiry("https://cdn/expire/456/index?foo=1"), Some(456));
         assert_eq!(url_expiry("https://cdn/file?expire=unknown"), None);
         // A computer started less than STREAM_TTL ago can't go back that far.
