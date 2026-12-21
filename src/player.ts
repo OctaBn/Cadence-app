@@ -14,6 +14,43 @@ export const EQ_PRESETS: Record<string, number[]> = {
   Acoustic: [3, 2, 1, 1, 2, 2, 3, 3, 2, 1],
 };
 
+/** How sharp the middle bands are. */
+const EQ_Q = 1.1;
+
+/**
+ * The most the bands at `gains` raise any frequency, in dB (0 when they only
+ * cut). Neighbouring bands overlap, so it can be more than the highest slider.
+ * The curves are Web Audio's own for these filters.
+ */
+export function eqPeak(gains: number[], sampleRate = 48000): number {
+  const bands = EQ_BANDS.map((freq, i) => {
+    const A = 10 ** ((gains[i] ?? 0) / 40);
+    const w = (2 * Math.PI * freq) / sampleRate;
+    const cos = Math.cos(w);
+    if (i > 0 && i < EQ_BANDS.length - 1) {
+      const alpha = Math.sin(w) / (2 * EQ_Q);
+      return { b: [1 + alpha * A, -2 * cos, 1 - alpha * A], a: [1 + alpha / A, -2 * cos, 1 - alpha / A] };
+    }
+    // The outer two are shelves; the high one mirrors the low one.
+    const s = i === 0 ? 1 : -1;
+    const root = Math.SQRT2 * Math.sin(w) * Math.sqrt(A);
+    const up = A + 1;
+    const down = (A - 1) * cos * s;
+    return {
+      b: [A * (up - down + root), 2 * A * s * (A - 1 - (A + 1) * cos * s), A * (up - down - root)],
+      a: [up + down + root, -2 * s * (A - 1 + (A + 1) * cos * s), up + down - root],
+    };
+  });
+  const power = (c: number[], w: number) =>
+    (c[0] + c[1] * Math.cos(w) + c[2] * Math.cos(2 * w)) ** 2 + (c[1] * Math.sin(w) + c[2] * Math.sin(2 * w)) ** 2;
+  let peak = 0;
+  for (let f = 20; f <= 20000; f *= 1.06) {
+    const w = (2 * Math.PI * f) / sampleRate;
+    peak = Math.max(peak, bands.reduce((db, { b, a }) => db + 10 * Math.log10(power(b, w) / power(a, w)), 0));
+  }
+  return peak;
+}
+
 /** How long before a song ends the next one starts loading, in seconds. */
 const PRELOAD_AHEAD = 30;
 /** The longest crossfade Settings offers, in seconds. */
@@ -124,11 +161,9 @@ export class Player extends EventTarget {
 
   constructor() {
     super();
-    const volume = settings.get("volume", 0.8);
     for (const el of this.elements) {
       el.crossOrigin = "anonymous";
       el.preload = "auto";
-      el.volume = volume;
       this.bindElement(el);
     }
     this.restoreQueue();
@@ -983,7 +1018,7 @@ export class Player extends EventTarget {
         const f = ctx.createBiquadFilter();
         f.type = i === 0 ? "lowshelf" : i === EQ_BANDS.length - 1 ? "highshelf" : "peaking";
         f.frequency.value = freq;
-        f.Q.value = 1.1;
+        f.Q.value = EQ_Q;
         return f;
       });
       let node: AudioNode = this.preamp;
@@ -1024,7 +1059,10 @@ export class Player extends EventTarget {
     if (!this.ctx || !this.preamp) return;
     const t = this.ctx.currentTime;
     this.filters.forEach((f, i) => f.gain.setTargetAtTime(this.eq[i] ?? 0, t, 0.02));
-    this.preamp.gain.setTargetAtTime(Math.pow(10, this.preampDb / 20), t, 0.02);
+    // Songs are often as loud as they can be already, so boosted bands would
+    // distort: everything comes down by as much as they add.
+    const db = this.preampDb - eqPeak(this.eq, this.ctx.sampleRate);
+    this.preamp.gain.setTargetAtTime(Math.pow(10, db / 20), t, 0.02);
   }
 
   // ---- persistence & OS integration --------------------------------------

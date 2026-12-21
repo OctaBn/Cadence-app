@@ -54,6 +54,7 @@ const node = () => ({ gain: new FakeParam(), frequency: new FakeParam(), Q: new 
 class FakeAudioContext {
   state = "running";
   currentTime = 0;
+  sampleRate = 48000;
   destination = node();
   createGain() { return node(); }
   createBiquadFilter() { return node(); }

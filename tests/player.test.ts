@@ -2,7 +2,7 @@
 // and the back end faked (tests/setup.mjs).
 import { test, beforeEach, mock } from "node:test";
 import assert from "node:assert/strict";
-import { Player } from "../src/player.ts";
+import { EQ_PRESETS, Player, eqPeak } from "../src/player.ts";
 import { api, resetApi } from "./stubs/api.ts";
 
 type T = { id: string; title: string; artist: string };
@@ -695,4 +695,27 @@ test("tapping a queued song plays it and the other queued songs follow", () => {
   assert.equal(p.current?.title, "Q2");
   assert.equal(p.queue[p.index + 1].title, "Q1");
   assert.ok(p.isQueued(p.index + 1));
+});
+
+test("songs play at full volume, whatever an old backup says", () => {
+  localStorage.setItem("cadence.volume", "0.3");
+  const p = new Player();
+  p.playList([song("A")], 0);
+  assert.equal(p.audio.volume, 1);
+});
+
+test("the equalizer's headroom is what its bands add together", () => {
+  assert.equal(eqPeak(EQ_PRESETS.Flat), 0);
+  // Only cuts: nothing to make room for.
+  assert.ok(eqPeak(EQ_PRESETS.Flat.map(() => -6)) < 0.01);
+  // One band alone adds its own gain.
+  assert.ok(Math.abs(eqPeak([0, 0, 0, 0, 0, 6, 0, 0, 0, 0]) - 6) < 0.1);
+  // The outer two are slopes, still rising where hearing ends.
+  for (const band of [0, 9]) {
+    const peak = eqPeak(EQ_PRESETS.Flat.map((_, i) => (i === band ? 6 : 0)));
+    assert.ok(peak > 3 && peak <= 6.01, `${band}: ${peak}`);
+  }
+  // Neighbours overlap.
+  const bass = eqPeak(EQ_PRESETS["Bass boost"]);
+  assert.ok(bass > 6 && bass < 6 + 5 + 4 + 2, String(bass));
 });
