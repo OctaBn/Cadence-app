@@ -545,6 +545,12 @@ pub fn queue_downloads<'a>(
     tx.commit()
 }
 
+/// Notes that a download was asked for by hand, if it's still waiting to be finished.
+pub fn download_by_hand(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE download_queue SET auto = 0 WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
 /// Notes what the file being saved for `id` will be, so it can be carried on with later.
 pub fn set_download_part(conn: &Connection, id: &str, total: u64, mime: &str) -> rusqlite::Result<()> {
     conn.execute("UPDATE download_queue SET total = ?2, mime = ?3 WHERE id = ?1", params![id, total as i64, mime])?;
@@ -895,6 +901,11 @@ mod tests {
         unqueue_saved_downloads(&conn).unwrap();
         assert!(queued_downloads(&conn).unwrap().is_empty());
         queue_downloads(&conn, &[song("yt:d")], Quality::Low, true).unwrap();
+        download_by_hand(&conn, "yt:d").unwrap();
+        assert!(!queued_downloads(&conn).unwrap()[0].auto);
+        // One that just ended isn't put back.
+        download_by_hand(&conn, "yt:a").unwrap();
+        assert_eq!(queued_downloads(&conn).unwrap().len(), 1);
         clear_download_queue(&conn).unwrap();
         assert!(queued_downloads(&conn).unwrap().is_empty());
     }

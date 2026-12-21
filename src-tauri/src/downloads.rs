@@ -97,14 +97,17 @@ impl Job {
 
     /// How long to wait before trying again after `error`, or `None` when the
     /// song has failed. Without a connection it isn't the song's fault: those
-    /// tries don't count, and `run` waits for the connection.
+    /// tries don't count, and `run` waits for the connection. An answer from
+    /// the server means there is one, whatever Android says.
     fn again(&mut self, error: &str, online: bool) -> Option<Duration> {
+        const ANSWERED: &[&str] = &["youtube returned", "http error", "http status", "keeps expiring", "empty response"];
         if self.done > self.reached {
             self.tries = 0;
         }
         self.reached = self.done;
         let network = is_network(error);
-        if network && !online {
+        let answered = ANSWERED.iter().any(|w| error.to_lowercase().contains(w));
+        if network && !online && !answered {
             return Some(Duration::ZERO);
         }
         if !network && online {
@@ -131,7 +134,7 @@ fn is_network(error: &str) -> bool {
 /// the next ones would only fail them all, and annoy it more.
 fn is_refusal(error: &str) -> bool {
     let error = error.to_lowercase();
-    ["not a bot", "too many requests", "http error 429", "youtube returned 429"].iter().any(|w| error.contains(w))
+    ["not a bot", "rate-limited", "captcha challenge", "too many requests", "http error 429", "youtube returned 429"].iter().any(|w| error.contains(w))
 }
 
 /// How long to leave YouTube alone after its `count`th refusal in a row.
@@ -143,7 +146,7 @@ fn refused_wait(count: u32) -> Duration {
 #[derive(Debug, PartialEq)]
 enum Stop {
     Cancelled,
-    /// An automatic one, and the connection became mobile data.
+    /// An automatic one, and Wi-Fi is gone.
     Metered,
     /// The song couldn't be fetched, perhaps only for now.
     Fetch(String),
@@ -175,7 +178,7 @@ struct Report {
     waiting: usize,
     /// Nothing can download right now.
     paused: bool,
-    /// Finished and failed since the queue last ran empty.
+    /// Finished and failed since the notification last said so.
     finished: u32,
     failed: u32,
 }
@@ -192,6 +195,8 @@ struct Inner {
     saved: Vec<Saved>,
     queue: VecDeque<Job>,
     active: Option<Item>,
+    /// Whether the active one is automatic; asked for by hand meanwhile, not any more.
+    active_auto: bool,
     cancelled: HashSet<String>,
     waiting: Option<Waiting>,
     /// Whether automatic downloads may use mobile data (the page says).
@@ -212,8 +217,13 @@ impl Inner {
             .chain(self.active.iter().map(|a| a.track.id.clone()))
             .collect();
         let mut queued = Vec::new();
-        if !auto && self.queue.iter().any(|j| j.auto) {
+        if !auto && (self.active_auto || self.queue.iter().any(|j| j.auto)) {
             let asked: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+            let active = self.active.iter().find(|a| asked.contains(a.track.id.as_str()) && !self.cancelled.contains(&a.track.id));
+            if let Some(active) = active.filter(|_| self.active_auto) {
+                queued.push(active.clone());
+                self.active_auto = false;
+            }
             for job in self.queue.iter_mut().filter(|j| j.auto && asked.contains(j.track.id.as_str())) {
                 job.auto = false;
                 queued.push(Item::queued(job));
@@ -237,6 +247,7 @@ impl Inner {
         let i = self.queue.iter().position(allowed)?;
         let job = self.queue.remove(i)?;
         self.active = Some(Item { state: "downloading", ..Item::queued(&job) });
+        self.active_auto = job.auto;
         Some(job)
     }
 }
@@ -391,7 +402,11 @@ impl Downloads {
         // One event for the lot (Download all can queue hundreds), sent before
         // the worker can take the first, so the page sees them in order.
         if added > 0 {
-            if let Err(e) = db::queue_downloads(&conn, queued.iter().map(|i| &i.track), quality, auto) {
+            // The active one may just have ended, so it's never put back in.
+            let (active, waiting): (Vec<&Item>, Vec<&Item>) = queued.iter().partition(|i| i.state == "downloading");
+            let saved = db::queue_downloads(&conn, waiting.iter().map(|i| &i.track), quality, auto)
+                .and_then(|()| active.iter().try_for_each(|i| db::download_by_hand(&conn, &i.track.id)));
+            if let Err(e) = saved {
                 // They still download, unless the app closes first.
                 eprintln!("couldn't save the download queue: {e}");
             }
@@ -483,12 +498,13 @@ impl Downloads {
 
     /// Puts a download that was interrupted back in line, first or `last`.
     /// False when it was cancelled meanwhile.
-    fn requeue(&self, app: &AppHandle, job: Job, last: bool) -> bool {
+    fn requeue(&self, app: &AppHandle, mut job: Job, last: bool) -> bool {
         let mut inner = self.inner.lock().unwrap();
         if inner.cancelled.contains(&job.track.id) {
             return false;
         }
         inner.active = None;
+        job.auto = inner.active_auto;
         let _ = app.emit("download", Item::queued(&job));
         if last {
             inner.queue.push_back(job);
@@ -580,7 +596,8 @@ impl Downloads {
             let youtube = quiet_until.is_none_or(|t| Instant::now() >= t);
             let next = if may_try { this.inner.lock().unwrap().take_next(net.unmetered, youtube) } else { None };
             let Some(mut job) = next else {
-                let why = match (may_try, youtube) {
+                // Not `may_try`: the odd try without a connection doesn't make one.
+                let why = match (net.online || works, youtube) {
                     (false, _) => Waiting::Connection,
                     (true, false) => Waiting::Youtube,
                     (true, true) => Waiting::Wifi,
@@ -593,10 +610,13 @@ impl Downloads {
                     Waiting::Wifi => None,
                 };
                 let title = title.filter(|_| stuck.get_or_insert_with(Instant::now).elapsed() < PATIENCE);
-                this.report.send_replace(match title {
-                    Some(title) => Report { title: Some(title.into()), percent: -1, waiting: left, paused: true, finished, failed },
-                    None => Report::default(),
-                });
+                if let Some(title) = title {
+                    this.report.send_replace(Report { title: Some(title.into()), percent: -1, waiting: left, paused: true, finished, failed });
+                } else if this.report.borrow().title.is_some() {
+                    // Done for now: the notification says how it went, once.
+                    this.report.send_replace(Report { finished, failed, ..Default::default() });
+                    (finished, failed) = (0, 0);
+                }
                 let _ = tokio::time::timeout(CHECK, this.wake.notified()).await;
                 continue;
             };
@@ -604,7 +624,12 @@ impl Downloads {
             let track = job.track.clone();
             let percent = job.part.as_ref().and_then(|p| (job.done * 100).checked_div(p.total)).map_or(-1, |p| p as i32);
             this.report.send_replace(Report { title: Some(track.title.clone()), percent, waiting: left - 1, paused: false, finished, failed });
-            let stop = match this.save(&app, &state, &mut job).await {
+            let before = job.done;
+            let result = this.save(&app, &state, &mut job).await;
+            if job.done > before {
+                stuck = None;
+            }
+            let stop = match result {
                 Ok(saved) => {
                     works = !net.online;
                     stuck = None;
@@ -627,6 +652,8 @@ impl Downloads {
                 Stop::Cancelled => {}
                 Stop::Failed(e) => error = Some(e),
                 Stop::Metered => {
+                    // What worked was the Wi-Fi that's gone.
+                    works = false;
                     if this.requeue(&app, job, false) {
                         continue;
                     }
@@ -671,14 +698,15 @@ impl Downloads {
         }
     }
 
-    /// Stops an automatic download when Wi-Fi turned into mobile data it may not use.
-    async fn check_data(&self, app: &AppHandle, auto: bool) -> Result<(), Stop> {
-        if !auto || self.inner.lock().unwrap().auto_on_data {
-            return Ok(());
-        }
-        let net = network(app).await;
-        // With no connection at all, the fetch says so.
-        if net.unmetered || !net.online { Ok(()) } else { Err(Stop::Metered) }
+    /// Stops an automatic download when Wi-Fi is gone and it may not use mobile
+    /// data. Android calls a new connection offline until it has checked it, so
+    /// that doesn't mean nothing would be spent.
+    async fn check_data(&self, app: &AppHandle) -> Result<(), Stop> {
+        let keeps_to_wifi = || {
+            let inner = self.inner.lock().unwrap();
+            inner.active_auto && !inner.auto_on_data
+        };
+        if keeps_to_wifi() && !network(app).await.unmetered && keeps_to_wifi() { Err(Stop::Metered) } else { Ok(()) }
     }
 
     /// Downloads one song, carrying on with what is there of it.
@@ -686,7 +714,7 @@ impl Downloads {
         let track = job.track.clone();
         let name = file_name(&track).ok_or_else(|| Stop::Failed("Only YouTube songs can be downloaded.".into()))?;
         let part = part_file(&self.dir, &track);
-        let (quality, auto) = (job.quality, job.auto);
+        let quality = job.quality;
         let known = job.part.clone();
         let cancelled = || self.is_cancelled(&track.id);
         let on_piece = |done: u64, now: &Part| {
@@ -706,7 +734,7 @@ impl Downloads {
                 let mime = media::audio_mime(&episode.mime).unwrap_or("audio/mpeg");
                 let url = episode.url.as_str();
                 let fetch = |pos| async move {
-                    self.check_data(app, auto).await?;
+                    self.check_data(app).await?;
                     episode_piece(state, url, mime, pos).await.map_err(Stop::Fetch)
                 };
                 fill(&part, known, fetch, cancelled, on_piece).await?
@@ -714,7 +742,7 @@ impl Downloads {
             None => {
                 let id = name.as_str();
                 let fetch = |pos| async move {
-                    self.check_data(app, auto).await?;
+                    self.check_data(app).await?;
                     media::fetch_youtube(state, id, quality, pos, None).await.map_err(|(_, e)| Stop::Fetch(e))
                 };
                 fill(&part, known, fetch, cancelled, on_piece).await?
@@ -1088,6 +1116,19 @@ mod tests {
         assert_eq!(job.again(net, true), Some(RETRIES[1]));
         // But a song that's gone doesn't hold up the rest forever.
         assert!((0..RETRIES.len() + 1).any(|_| job.again(gone, false).is_none()));
+        // Once the server answered there is a connection, so those tries count.
+        for answer in [
+            "YouTube returned 503 Service Unavailable",
+            "stream URL keeps expiring",
+            "ERROR: [youtube] abc: Unable to download webpage: HTTP Error 502: Bad Gateway",
+            "HTTP status server error (503 Service Unavailable) for url (https://x/)",
+        ] {
+            let mut job = Job::new(track("yt:aaaaaaaaaaa"), Quality::Normal, false);
+            for wait in RETRIES {
+                assert_eq!(job.again(answer, false), Some(wait), "{answer}");
+            }
+            assert_eq!(job.again(answer, false), None, "{answer}");
+        }
         for error in ["<urlopen error [Errno 7] No address associated with hostname>", "YouTube returned 503 Service Unavailable", "error decoding response body"] {
             assert!(is_network(error), "{error}");
         }
@@ -1109,14 +1150,32 @@ mod tests {
         assert_eq!(inner.queue_new(vec![track("yt:ccccccccccc")], Quality::Normal, false).len(), 1);
         assert_eq!(inner.queue.len(), 1);
         assert_eq!(inner.take_next(false, true).unwrap().track.id, "yt:ccccccccccc");
+        // The same goes for one that's downloading already, but not one being cancelled.
+        inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, true);
+        assert!(inner.take_next(true, true).unwrap().auto && inner.active_auto);
+        assert!(inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, true).is_empty());
+        inner.cancelled.insert("yt:ddddddddddd".into());
+        assert!(inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, false).is_empty() && inner.active_auto);
+        inner.cancelled.clear();
+        let asked = inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, false);
+        assert_eq!((asked.len(), asked[0].state), (1, "downloading"));
+        assert!(!inner.active_auto && inner.queue.is_empty());
+        assert!(inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, false).is_empty());
     }
 
     #[test]
     fn youtube_is_left_alone_when_it_refuses() {
-        for error in ["ERROR: [youtube] x: Sign in to confirm you\u{2019}re not a bot. This helps", "YouTube returned 429 Too Many Requests"] {
+        for error in [
+            "ERROR: [youtube] x: Sign in to confirm you\u{2019}re not a bot. This helps",
+            "ERROR: [youtube] x: This content isn't available, try again later. The current session has been rate-limited by YouTube for up to an hour. It is recommended to use",
+            "ERROR: [youtube] x: Video unavailable. YouTube is requiring a captcha challenge before playback",
+            "YouTube returned 429 Too Many Requests",
+        ] {
             assert!(is_refusal(error), "{error}");
         }
-        assert!(!is_refusal("ERROR: [youtube] x: Sign in to confirm your age"));
+        for error in ["ERROR: [youtube] x: Sign in to confirm your age", "ERROR: [youtube] x: Video unavailable"] {
+            assert!(!is_refusal(error), "{error}");
+        }
         let waits: Vec<u64> = (1..=8).map(|n| refused_wait(n).as_secs()).collect();
         assert_eq!(waits, [30, 60, 120, 240, 480, 960, 1800, 1800]);
         assert_eq!(refused_wait(u32::MAX), REFUSED_WAIT_MAX);

@@ -2204,7 +2204,7 @@ async function renderLiked() {
   $("#play-liked").onclick = () => playFromTop(shown, from);
   $("#liked-to-playlist").onclick = (e) => menuUnder(e, playlistMenu(tracks));
   bindShuffle("shuffle-liked", shown, from);
-  $("#download-liked").onclick = () => void downloadTracks(notDownloaded([...liked.values()]));
+  $("#download-liked").onclick = () => void downloadTracks(notSaved([...liked.values()]));
   updateDownloadLiked();
 }
 
@@ -2268,6 +2268,12 @@ function notDownloaded(tracks: Track[]): Track[] {
   return tracks.filter((t) => t.id.startsWith("yt:") && (!downloads.has(t.id) || waitsForWifi(t.id)));
 }
 
+/** What to ask for when a whole list is downloaded by hand: also the songs on
+ *  their way, since those queued automatically then needn't wait for Wi-Fi. */
+function notSaved(tracks: Track[]): Track[] {
+  return tracks.filter((t) => t.id.startsWith("yt:") && downloads.get(t.id)?.state !== "done");
+}
+
 function downloadBadge(id: string): string {
   const d = downloads.get(id);
   if (!d) return "";
@@ -2282,6 +2288,7 @@ async function downloadTracks(tracks: Track[]) {
   try {
     const added = await api.downloadAdd(tracks, settings.get<DownloadQuality>("downloadQuality", "normal"));
     if (added) toast(added === 1 ? "Downloading" : `Downloading ${added} ${tracks.every(isEpisode) ? "episodes" : "songs"}`);
+    else toast("Already downloading");
   } catch (e) {
     toast(String(e), "error");
   }
@@ -2297,7 +2304,7 @@ async function removeDownload(track: Track) {
 
 function updateDownloadLiked() {
   const btn = document.getElementById("download-liked");
-  if (btn) btn.hidden = notDownloaded([...liked.values()]).length === 0;
+  if (btn) btn.hidden = notSaved([...liked.values()]).length === 0;
 }
 
 function onDownload(item: DownloadItem) {
@@ -2635,7 +2642,7 @@ function bindHero(tracks: Track[], from: string) {
   on("shuffle", () => shuffleList(tracks, from));
   on("playlist", (e) => menuUnder(e, playlistMenu(tracks, { skip: page?.kind === "playlist" ? page.id : undefined, liked: true })));
   on("download", () => {
-    const todo = notDownloaded(tracks);
+    const todo = notSaved(tracks);
     if (todo.length) void downloadTracks(todo);
     else toast("All of these are downloaded already");
   });
