@@ -11,7 +11,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::ytmusic::{valid_browse_id, valid_video_id};
 
-pub const BASE: &str = "https://octavianbanarizatic-hub.github.io/c/";
+pub const BASE: &str = "https://octabn.github.io/c/";
+/// Where links pointed before the GitHub account was renamed. Ones already
+/// sent still open in the app.
+const OLD_HOST: &str = "octavianbanarizatic-hub.github.io";
 /// A playlist link carries every song's id, so long playlists are cut here
 /// to keep the link short enough for chat apps.
 pub const MAX_SONGS: usize = 300;
@@ -112,7 +115,8 @@ pub fn message(item: &Shared) -> String {
 pub fn parse(link: &str) -> Option<Shared> {
     let url = Url::parse(link).ok()?;
     let base = Url::parse(BASE).ok()?;
-    if url.scheme() != "https" || url.host_str() != base.host_str() || !url.path().starts_with(base.path()) {
+    let ours = url.host_str() == base.host_str() || url.host_str() == Some(OLD_HOST);
+    if url.scheme() != "https" || !ours || !url.path().starts_with(base.path()) {
         return None;
     }
     let get = |key: &str| url.query_pairs().find(|(k, _)| k == key).map(|(_, v)| cut(&v));
@@ -175,9 +179,17 @@ mod tests {
     fn songs_go_there_and_back() {
         let song = Shared::Song { id: "dQw4w9WgXcQ".into(), title: "Never Gonna Give You Up & more".into(), artist: "Rick Astley".into() };
         let url = link(&song);
-        assert_eq!(url, "https://octavianbanarizatic-hub.github.io/c/?s=dQw4w9WgXcQ&t=Never+Gonna+Give+You+Up+%26+more&a=Rick+Astley");
+        assert_eq!(url, "https://octabn.github.io/c/?s=dQw4w9WgXcQ&t=Never+Gonna+Give+You+Up+%26+more&a=Rick+Astley");
         assert_eq!(parse(&url), Some(song.clone()));
         assert_eq!(message(&song), format!("Never Gonna Give You Up & more – Rick Astley\n{url}"));
+    }
+
+    #[test]
+    fn links_from_before_the_rename_still_open() {
+        let song = Shared::Song { id: "dQw4w9WgXcQ".into(), title: "Song".into(), artist: "Artist".into() };
+        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/c/?s=dQw4w9WgXcQ&t=Song&a=Artist"), Some(song));
+        assert_eq!(parse("http://octavianbanarizatic-hub.github.io/c/?s=dQw4w9WgXcQ"), None);
+        assert_eq!(parse("https://someone.github.io/c/?s=dQw4w9WgXcQ"), None);
     }
 
     #[test]
@@ -226,14 +238,14 @@ mod tests {
     #[test]
     fn other_links_are_ignored() {
         assert_eq!(parse("https://music.youtube.com/watch?v=dQw4w9WgXcQ"), None);
-        assert_eq!(parse("http://octavianbanarizatic-hub.github.io/c/?s=dQw4w9WgXcQ"), None);
-        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/other/?s=dQw4w9WgXcQ"), None);
-        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/c/?s=../../etc"), None);
-        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/c/?al=UCnotanalbum"), None);
-        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/c/?ids=dQw4w9WgXc"), None);
-        assert_eq!(parse("https://octavianbanarizatic-hub.github.io/c/"), None);
+        assert_eq!(parse("http://octabn.github.io/c/?s=dQw4w9WgXcQ"), None);
+        assert_eq!(parse("https://octabn.github.io/other/?s=dQw4w9WgXcQ"), None);
+        assert_eq!(parse("https://octabn.github.io/c/?s=../../etc"), None);
+        assert_eq!(parse("https://octabn.github.io/c/?al=UCnotanalbum"), None);
+        assert_eq!(parse("https://octabn.github.io/c/?ids=dQw4w9WgXc"), None);
+        assert_eq!(parse("https://octabn.github.io/c/"), None);
         // A playlist without a name still opens.
-        let Some(Shared::Playlist { name, .. }) = parse("https://octavianbanarizatic-hub.github.io/c/?ids=dQw4w9WgXcQ") else { panic!() };
+        let Some(Shared::Playlist { name, .. }) = parse("https://octabn.github.io/c/?ids=dQw4w9WgXcQ") else { panic!() };
         assert_eq!(name, "Shared playlist");
     }
 }

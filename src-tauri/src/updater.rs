@@ -13,11 +13,9 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Emitter};
 use tokio::io::AsyncWriteExt;
 
-const REPO: &str = "octavianbanarizatic-hub/Cadence-app";
-
-/// The names the repository's GitHub account has had. GitHub forwards the old
-/// one, but its download links name the account as it is now.
-const OWNERS: [&str; 2] = ["octavianbanarizatic-hub", "OctaBn"];
+/// The GitHub account was renamed from octavianbanarizatic-hub. GitHub forwards
+/// the old name only until someone else takes it, so it isn't used or trusted.
+const REPO: &str = "OctaBn/Cadence-app";
 
 /// How the app's file in a release ends.
 const ASSET: &str = ".apk";
@@ -82,10 +80,7 @@ fn parse_release(json: &Value, asset: &str) -> Option<Release> {
 /// Whether `url` is a file of the release repository's releases (GitHub's
 /// names ignore case).
 fn from_release_repo(url: &str) -> bool {
-    let url = url.to_ascii_lowercase();
-    OWNERS.iter().any(|owner| {
-        url.starts_with(&format!("https://github.com/{}/cadence-app/releases/download/", owner.to_ascii_lowercase()))
-    })
+    url.to_ascii_lowercase().starts_with(&format!("https://github.com/{REPO}/releases/download/").to_ascii_lowercase())
 }
 
 pub async fn check(http: &reqwest::Client, current: &str) -> Result<Check, String> {
@@ -196,10 +191,11 @@ mod tests {
     }
 
     #[test]
-    fn takes_links_under_the_accounts_new_name() {
+    fn takes_links_only_from_the_release_repository() {
         let ok = |url: &str| from_release_repo(url);
         assert!(ok("https://github.com/OctaBn/Cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
-        assert!(ok("https://github.com/octavianbanarizatic-hub/Cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
+        assert!(ok("https://github.com/octabn/cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
+        assert!(!ok("https://github.com/octavianbanarizatic-hub/Cadence-app/releases/download/v1.2.11/Cadence-1.2.11.apk"));
         assert!(!ok("https://github.com/OctaBn/Other/releases/download/v1/a.apk"));
         assert!(!ok("https://github.com/someone/Cadence-app/releases/download/v1/a.apk"));
         assert!(!ok("https://github.com.evil.example/OctaBn/Cadence-app/releases/download/v1/a.apk"));

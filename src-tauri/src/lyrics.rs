@@ -10,7 +10,7 @@ const API: &str = "https://lrclib.net/api";
 const USER_AGENT: &str = concat!(
     "Cadence/",
     env!("CARGO_PKG_VERSION"),
-    " (https://github.com/octavianbanarizatic-hub/Cadence-app)"
+    " (https://github.com/OctaBn/Cadence-app)"
 );
 /// How far a match's length may be from the song's, in seconds.
 const DURATION_SLACK: f64 = 4.0;

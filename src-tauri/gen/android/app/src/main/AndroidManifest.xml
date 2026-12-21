@@ -24,11 +24,14 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
             <!-- Shared Cadence links (share.rs) open in the app. The site's
-                 assetlinks.json lets Android open them without asking. -->
+                 assetlinks.json lets Android open them without asking. The
+                 second address is the one links had before the GitHub account
+                 was renamed. -->
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" android:host="octabn.github.io" android:pathPrefix="/c/" />
                 <data android:scheme="https" android:host="octavianbanarizatic-hub.github.io" android:pathPrefix="/c/" />
             </intent-filter>
             <!-- "Share" in YouTube and YouTube Music sends Cadence a link (share.rs: parse_youtube). -->

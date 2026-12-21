@@ -45,7 +45,7 @@ object Releases {
     private const val CHANNEL = "releases"
     private const val WORK = "cadence-releases"
     /** Cadence's share links; one for an album opens it in the app. */
-    private const val LINK = "https://octavianbanarizatic-hub.github.io/c/"
+    private const val LINK = "https://octabn.github.io/c/"
     private const val CLIENT_VERSION = "1.20251020.01.00"
     /** Artists looked at per check, as the page does for Home. */
     private const val MAX_ARTISTS = 30

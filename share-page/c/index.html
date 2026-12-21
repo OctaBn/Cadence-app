@@ -7,7 +7,7 @@
   <meta name="description" content="Music shared from Cadence. Open it in the app, or listen on YouTube Music." />
   <meta property="og:title" content="Shared from Cadence" />
   <meta property="og:description" content="Tap to listen in Cadence, or on YouTube Music." />
-  <meta property="og:image" content="https://octavianbanarizatic-hub.github.io/logo.png" />
+  <meta property="og:image" content="https://octabn.github.io/logo.png" />
   <meta name="theme-color" content="#0b0d14" />
   <link rel="icon" href="../icon.png" />
   <link rel="stylesheet" href="../page.css" />
@@ -28,7 +28,7 @@
         <a class="btn primary" id="open" hidden>Open in Cadence</a>
         <a class="btn" id="yt" target="_blank" rel="noopener">Listen on YouTube Music</a>
       </div>
-      <p class="get">No Cadence yet? <a href="https://github.com/octavianbanarizatic-hub/Cadence-app/releases/latest">Get it for Android</a></p>
+      <p class="get">No Cadence yet? <a href="https://github.com/OctaBn/Cadence-app/releases/latest">Get it for Android</a></p>
     </section>
 
     <section class="card" id="broken" hidden>
@@ -42,7 +42,7 @@
     // app open them there and never show this page.
     const q = new URLSearchParams(location.search);
     const ID = /^[\w-]{11}$/;
-    const releases = "https://github.com/octavianbanarizatic-hub/Cadence-app/releases/latest";
+    const releases = "https://github.com/OctaBn/Cadence-app/releases/latest";
     const $ = (id) => document.getElementById(id);
 
     function show({ kicker, title, by, cover, yt }) {
