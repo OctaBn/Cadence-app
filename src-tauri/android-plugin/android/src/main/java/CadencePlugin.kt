@@ -82,6 +82,20 @@ class WatchArgs {
     var on: Boolean = false
 }
 
+/** How the downloads are going, for DownloadService's notification; no title when nothing downloads. */
+@InvokeArg
+class DownloadArgs {
+    var title: String? = null
+    /** -1 while it isn't known yet. */
+    var percent: Int = -1
+    var waiting: Int = 0
+    /** Nothing can download right now; the title says why. */
+    var paused: Boolean = false
+    /** Finished and failed since the downloads began. */
+    var finished: Int = 0
+    var failed: Int = 0
+}
+
 @TauriPlugin(permissions = [Permission(strings = [Manifest.permission.POST_NOTIFICATIONS], alias = "notifications")])
 class CadencePlugin(private val activity: Activity) : Plugin(activity) {
     private companion object {
@@ -112,6 +126,7 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         PageHost.current?.onAppResumed()
         tellPage("window.__cadenceAway && window.__cadenceAway(false)")
         Outputs.check()
+        DownloadService.allowAgain()
     }
 
     // A link tapped, or shared to Cadence, while the app runs (it is singleTask).
@@ -359,7 +374,7 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(JSObject().put("url", url))
     }
 
-    /** Whether the connection is Wi-Fi or another one that isn't metered. */
+    /** Whether there's a working connection, and whether it's Wi-Fi or another one that isn't metered. */
     @Command
     fun network(invoke: Invoke) {
         val manager = activity.getSystemService(ConnectivityManager::class.java)
@@ -367,7 +382,17 @@ class CadencePlugin(private val activity: Activity) : Plugin(activity) {
         val unmetered = caps != null &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-        invoke.resolve(JSObject().put("unmetered", unmetered))
+        val online = caps != null &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)
+        invoke.resolve(JSObject().put("unmetered", unmetered).put("online", online))
+    }
+
+    /** Keeps Cadence running while it downloads (DownloadService). Answers whether Cancel was tapped. */
+    @Command
+    fun downloadStatus(invoke: Invoke) {
+        val args = invoke.parseArgs(DownloadArgs::class.java)
+        invoke.resolve(JSObject().put("cancel", DownloadService.update(activity, args)))
     }
 
     /** Where the music plays, for the page's first look (Outputs). */

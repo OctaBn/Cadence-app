@@ -58,6 +58,14 @@ pub enum Engine {
     Official,
 }
 
+/// What yt-dlp says when the network is the problem.
+pub const NETWORK: &[&str] = &[
+    "urlopen error", "timed out", "connection reset", "connection refused",
+    "connection aborted", "network is unreachable", "name resolution", "failed to resolve",
+    "getaddrinfo", "no address associated", "certificate verify failed",
+    "http error 429", "too many requests",
+];
+
 /// Whether a failed lookup could come from YouTube changing in a way the
 /// official yt-dlp may already handle. The network, a sign-in or bot check,
 /// a video that's private or gone, or a cancelled run would fail the same
@@ -71,11 +79,6 @@ pub fn retryable(err: &str) -> bool {
         "video unavailable", "is unavailable", "not available in your country", "has been removed",
         "account associated with this video has been terminated", "copyright", "premieres in",
         "live event will begin", "this live stream recording is not available",
-        // The network.
-        "urlopen error", "timed out", "connection reset", "connection refused",
-        "connection aborted", "network is unreachable", "name resolution", "failed to resolve",
-        "getaddrinfo", "no address associated", "certificate verify failed",
-        "http error 429", "too many requests",
         // Stopped on purpose.
         "cancelled", "canceled", "interrupted",
     ];
@@ -89,7 +92,7 @@ pub fn retryable(err: &str) -> bool {
         "http error 400", "precondition check failed", "not available on this app",
     ];
     let err = err.to_lowercase();
-    !SAME_FOR_ANY_COPY.iter().any(|w| err.contains(w)) && YOUTUBE_CHANGED.iter().any(|w| err.contains(w))
+    !SAME_FOR_ANY_COPY.iter().chain(NETWORK).any(|w| err.contains(w)) && YOUTUBE_CHANGED.iter().any(|w| err.contains(w))
 }
 
 /// Runs `fork`. If it fails in a way the official copy might not, runs

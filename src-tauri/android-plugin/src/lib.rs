@@ -6,7 +6,8 @@
 //! picks in Android's file picker, it saves photos picked as playlist
 //! covers, and it shares Cadence links and hands over the ones that open it.
 //! It also draws the home-screen widget, lists the library for Android Auto,
-//! and says whether the connection is metered (automatic downloads).
+//! says whether there's a connection and if it is metered (downloads), and
+//! keeps the app running, with a notification, while songs download.
 //!
 //! yt-dlp is a Python program, and Android cannot run the desktop build of it.
 //! The Kotlin side uses youtubedl-android, which ships Python, yt-dlp and
@@ -92,8 +93,31 @@ struct Link {
 }
 
 #[derive(Deserialize)]
-struct Network {
-    unmetered: bool,
+pub struct Network {
+    /// Whether Android found it reaches the internet.
+    pub online: bool,
+    /// Whether it's Wi-Fi or another one that isn't metered.
+    pub unmetered: bool,
+}
+
+/// How the downloads are going, for their notification; no title when nothing downloads.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadStatus {
+    pub title: Option<String>,
+    /// -1 while it isn't known yet.
+    pub percent: i32,
+    pub waiting: usize,
+    /// Nothing can download right now; `title` says why.
+    pub paused: bool,
+    /// Finished and failed since the downloads began.
+    pub finished: u32,
+    pub failed: u32,
+}
+
+#[derive(Deserialize)]
+struct Cancel {
+    cancel: bool,
 }
 
 #[derive(Serialize)]
@@ -262,11 +286,17 @@ impl<R: Runtime> CadenceAndroid<R> {
             .map_err(|e| e.to_string())
     }
 
-    /// Whether the connection is Wi-Fi or another one that isn't metered.
-    pub fn unmetered(&self) -> Result<bool, String> {
+    /// The connection the phone has now.
+    pub fn network(&self) -> Result<Network, String> {
+        self.0.run_mobile_plugin("network", ()).map_err(|e| e.to_string())
+    }
+
+    /// Keeps Cadence running while it downloads, with a notification. Returns
+    /// true when its Cancel button was tapped since the last call.
+    pub fn download_status(&self, status: &DownloadStatus) -> Result<bool, String> {
         self.0
-            .run_mobile_plugin::<Network>("network", ())
-            .map(|n| n.unmetered)
+            .run_mobile_plugin::<Cancel>("downloadStatus", status)
+            .map(|c| c.cancel)
             .map_err(|e| e.to_string())
     }
 

@@ -13,6 +13,7 @@ import {
   type BackupSummary,
   type DownloadItem,
   type DownloadQuality,
+  type DownloadWaiting,
   type ImportResult,
   type ListeningStats,
   type LyricLine,
@@ -85,6 +86,8 @@ let playlists: PlaylistInfo[] = [];
 const liked = new Map<string, Track>();
 /** Downloads by track id: running, waiting and finished (newest first). */
 const downloads = new Map<string, DownloadItem>();
+/** What the queued ones wait for besides their turn. */
+let downloadsWaiting: DownloadWaiting = null;
 /** Which results the search shows. */
 type SearchTab = "songs" | "artists" | "albums" | "podcasts";
 const search = { query: "", results: [] as Track[], shown: "", loading: false, error: "", token: 0, pages: null as SearchPages | null, shows: null as Show[] | null, tab: "songs" as SearchTab };
@@ -509,6 +512,9 @@ function openMenu(e: MouseEvent, track: Track, extra: MenuItem[] = []) {
   ];
   if (track.id.startsWith("yt:")) {
     const label = dl === "done" ? "Remove download" : dl ? "Cancel download" : "Download";
+    if (waitsForWifi(track.id)) {
+      items.push({ label: "Download now", icon: "download", sub: "Without waiting for Wi-Fi", run: () => void downloadTracks([track]) });
+    }
     items.push({
       label,
       icon: dl === "done" ? "downloadDone" : dl ? "close" : "download",
@@ -2252,9 +2258,14 @@ function offlineBanner(): string {
 
 // ---- downloads -----------------------------------------------------------------
 
+/** Queued by automatic downloads and waiting for Wi-Fi; asked for by hand, it needn't. */
+function waitsForWifi(id: string): boolean {
+  return downloadsWaiting === "wifi" && downloads.get(id)?.state === "queued";
+}
+
 /** YouTube songs among `tracks` that are neither saved nor on their way. */
 function notDownloaded(tracks: Track[]): Track[] {
-  return tracks.filter((t) => t.id.startsWith("yt:") && !downloads.has(t.id));
+  return tracks.filter((t) => t.id.startsWith("yt:") && (!downloads.has(t.id) || waitsForWifi(t.id)));
 }
 
 function downloadBadge(id: string): string {
@@ -2323,11 +2334,14 @@ function onDownload(item: DownloadItem) {
   else renderDownloads();
 }
 
-/** Songs queued at once (Download all): like `onDownload` for each, but the
- *  page is brought up to date once. */
-function onDownloadsQueued(items: DownloadItem[]) {
+/** Songs queued or cancelled at once (Download all): like `onDownload` for
+ *  each, but the page is brought up to date once. */
+function onDownloadsChanged(items: DownloadItem[]) {
   const ids = new Set(items.map((d) => d.track.id));
-  for (const d of items) downloads.set(d.track.id, d);
+  for (const d of items) {
+    if (d.state === "removed") downloads.delete(d.track.id);
+    else downloads.set(d.track.id, d);
+  }
   document.querySelectorAll<HTMLElement>(".track[data-id] .dl-slot").forEach((slot) => {
     const id = slot.closest<HTMLElement>(".track")!.dataset.id!;
     if (ids.has(id)) slot.innerHTML = downloadBadge(id);
@@ -2341,13 +2355,28 @@ function onDownloadsQueued(items: DownloadItem[]) {
   if (view === "downloads") renderDownloads();
 }
 
+function onDownloadsWaiting(waiting: DownloadWaiting) {
+  downloadsWaiting = waiting;
+  updateDownloadLiked();
+  updateDlChip();
+  document.querySelectorAll<HTMLElement>(".dl-row").forEach((row) => {
+    const d = downloads.get(row.dataset.id!);
+    if (d) updatePendingRow(row, d);
+  });
+}
+
+function waitingNote(): string {
+  if (!downloadsWaiting) return "Waiting";
+  return `Waiting for ${{ connection: "connection", wifi: "Wi-Fi", youtube: "YouTube" }[downloadsWaiting]}`;
+}
+
 function updatePendingRow(row: HTMLElement, d: DownloadItem) {
   const pct = d.total ? (d.done / d.total) * 100 : 0;
   row.querySelector<HTMLElement>(".dl-bar > div")!.style.width = `${pct}%`;
   // A ring that fills, like the redesign's progress.
   row.querySelector<SVGElement>(".dl-ring .arc")?.setAttribute("stroke-dasharray", `${(37.7 * pct) / 100} 37.7`);
   const status = row.querySelector(".dl-status")!;
-  if (d.state === "queued") status.textContent = "Waiting";
+  if (d.state === "queued") status.textContent = waitingNote();
   else status.textContent = d.total ? `Downloading · ${Math.floor(pct)}%` : "Downloading";
 }
 
@@ -2449,7 +2478,7 @@ function pendingDownloads(): DownloadItem[] {
 }
 
 function downloadPct(d: DownloadItem): number {
-  return d.state === "downloading" && d.total ? Math.min(100, (d.done / d.total) * 100) : 0;
+  return d.total ? Math.min(100, (d.done / d.total) * 100) : 0;
 }
 
 /**
@@ -2497,7 +2526,7 @@ function updateDlChip() {
 function renderDlPanel() {
   const panel = $("#dl-panel");
   const pending = pendingDownloads();
-  const status = (d: DownloadItem) => (d.state === "queued" ? "Waiting" : d.total ? `${Math.floor(downloadPct(d))}%` : "Starting…");
+  const status = (d: DownloadItem) => (d.state === "queued" ? waitingNote() : d.total ? `${Math.floor(downloadPct(d))}%` : "Starting…");
   const ids = pending.map((d) => d.track.id).join("\n");
   if (panel.dataset.ids !== ids) {
     panel.dataset.ids = ids;
@@ -2957,6 +2986,7 @@ function renderSettings() {
   bindToggle("auto-data", () => {
     const on = !autoOnData();
     settings.set("autoDownloadData", on);
+    void api.downloadsAutoData(on);
     if (on) void autoDownload();
     return on;
   });
@@ -3925,7 +3955,7 @@ async function autoDownload() {
       tracks.push(...(await api.playlist(id).then((p) => p.tracks, () => [])));
     }
     const todo = notDownloaded(tracks);
-    if (todo.length) await api.downloadAdd(todo, settings.get<DownloadQuality>("downloadQuality", "normal"));
+    if (todo.length) await api.downloadAdd(todo, settings.get<DownloadQuality>("downloadQuality", "normal"), true);
   } catch {
     // Tried again next time.
   } finally {
@@ -5775,7 +5805,8 @@ async function boot() {
   // takes seconds. It also gets YouTube's player prepared.
   if (player.current) player.warm(player.current);
   await listen<DownloadItem>("download", (e) => onDownload(e.payload));
-  await listen<DownloadItem[]>("downloads-queued", (e) => onDownloadsQueued(e.payload));
+  await listen<DownloadItem[]>("downloads-changed", (e) => onDownloadsChanged(e.payload));
+  await listen<DownloadWaiting>("downloads-waiting", (e) => onDownloadsWaiting(e.payload));
 
   try {
     for (const t of await api.likedList()) liked.set(t.id, t);
@@ -5783,8 +5814,9 @@ async function boot() {
     toast(`Could not load liked songs: ${e}`, "error");
   }
   try {
+    void api.downloadsAutoData(autoOnData());
     for (const d of await api.downloadsList()) downloads.set(d.track.id, d);
-    updateDlChip();
+    onDownloadsWaiting(await api.downloadsWaiting());
   } catch (e) {
     toast(`Could not load downloads: ${e}`, "error");
   }

@@ -31,6 +31,9 @@ export type Shared =
 
 /** Which of YouTube's audio streams a download saves: about 160, 128 or 70 kbps. */
 export type DownloadQuality = "high" | "normal" | "low";
+/** What queued downloads wait for besides their turn: automatic ones for
+ *  Wi-Fi, all of them for a connection, or for YouTube to answer again. */
+export type DownloadWaiting = "connection" | "wifi" | "youtube" | null;
 
 /** What the phone's lock screen and notification show. */
 export interface MediaState {
@@ -316,8 +319,11 @@ export const api = {
   /** Null when no lyrics were found. */
   lyrics: (track: Track) => invoke<Lyrics | null>("lyrics", { track }),
   downloadsList: () => invoke<DownloadItem[]>("downloads_list"),
-  /** Returns how many of the tracks were newly queued. */
-  downloadAdd: (tracks: Track[], quality: DownloadQuality = "normal") => invoke<number>("download_add", { tracks, quality }),
+  downloadsWaiting: () => invoke<DownloadWaiting>("downloads_waiting"),
+  /** Whether automatic downloads may use mobile data; until told, they don't. */
+  downloadsAutoData: (on: boolean) => invoke<void>("downloads_auto_data", { on }),
+  /** Returns how many of the tracks were newly queued. `auto`: by automatic downloads. */
+  downloadAdd: (tracks: Track[], quality: DownloadQuality = "normal", auto = false) => invoke<number>("download_add", { tracks, quality, auto }),
   downloadRemove: (id: string) => invoke<void>("download_remove", { id }),
   album: (id: string) => invoke<Album>("album", { id }),
   artist: (id: string) => invoke<Artist>("artist", { id }),

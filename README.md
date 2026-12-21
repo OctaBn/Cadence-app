@@ -47,7 +47,7 @@
 **Your library**
 - Liked songs, playlists (with your own cover photos), and pinned playlists.
 - Import playlists from YouTube, YouTube Music or Spotify links.
-- Downloads for offline listening, by hand or automatically (on Wi-Fi, or on mobile data too if you like), in three qualities, all listed in Settings.
+- Downloads for offline listening, by hand or automatically (on Wi-Fi, or on mobile data too if you like), in three qualities, all listed in Settings. They keep going with the screen off, and carry on where they stopped after a lost connection or closing the app.
 - Import the music files already on your phone.
 - Find and sort inside any list.
 - Backups: one every week by itself in Downloads → Cadence backups (the last four are kept), or whenever you like, and restore them anywhere.

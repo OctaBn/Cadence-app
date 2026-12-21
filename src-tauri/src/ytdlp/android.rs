@@ -160,7 +160,7 @@ impl YtDlp {
                 tokio::time::sleep(Duration::from_secs(due_in)).await;
                 continue;
             }
-            let unmetered = self.call(|app| app.cadence_android().unmetered()).await.unwrap_or(false);
+            let unmetered = self.call(|app| app.cadence_android().network()).await.is_ok_and(|n| n.unmetered);
             if !unmetered {
                 tokio::time::sleep(Duration::from_secs(60 * 60)).await;
                 continue;

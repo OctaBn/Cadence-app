@@ -3,6 +3,7 @@ use std::path::Path;
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::lyrics::Lyrics;
+use crate::ytdlp::Quality;
 use crate::Track;
 
 const SCHEMA: &str = r#"
@@ -75,6 +76,19 @@ CREATE TABLE IF NOT EXISTS downloads (
     file     TEXT NOT NULL,
     size     INTEGER NOT NULL,
     added_at INTEGER NOT NULL
+);
+
+-- Songs waiting to be downloaded, in order, so they outlive the app. `auto`
+-- ones were queued by automatic downloads. `total` and `mime` describe the
+-- file half saved in the downloads folder, once its download has begun.
+CREATE TABLE IF NOT EXISTS download_queue (
+    position INTEGER PRIMARY KEY AUTOINCREMENT,
+    id       TEXT NOT NULL UNIQUE,
+    data     TEXT NOT NULL,
+    quality  TEXT NOT NULL,
+    auto     INTEGER NOT NULL,
+    total    INTEGER,
+    mime     TEXT
 );
 
 -- Lyrics lookups by track id. `data` is NULL when LRCLIB had none.
@@ -469,17 +483,87 @@ pub fn downloads(conn: &Connection) -> rusqlite::Result<Vec<Download>> {
     Ok(out)
 }
 
+/// Records a finished download, which is then no longer waiting.
 pub fn add_download(conn: &Connection, track: &Track, file: &str, size: u64) -> rusqlite::Result<()> {
     let data = serde_json::to_string(track).unwrap_or_default();
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "INSERT OR REPLACE INTO downloads(id, data, file, size, added_at) VALUES (?1, ?2, ?3, ?4, ?5)",
         params![track.id, data, file, size as i64, now_secs()],
     )?;
-    Ok(())
+    unqueue_download(&tx, &track.id)?;
+    tx.commit()
 }
 
 pub fn remove_download(conn: &Connection, id: &str) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM downloads WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// A download that hasn't finished.
+pub struct QueuedDownload {
+    pub track: Track,
+    pub quality: Quality,
+    pub auto: bool,
+    /// The full size and type of the file half saved, once begun.
+    pub part: Option<(u64, String)>,
+}
+
+/// In the order they were asked for.
+pub fn queued_downloads(conn: &Connection) -> rusqlite::Result<Vec<QueuedDownload>> {
+    let mut stmt = conn.prepare("SELECT data, quality, auto, total, mime FROM download_queue ORDER BY position")?;
+    let rows = stmt.query_map([], |r| {
+        let part = r.get::<_, Option<i64>>(3)?.zip(r.get::<_, Option<String>>(4)?);
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?, part))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (data, quality, auto, part) = row?;
+        if let Ok(track) = serde_json::from_str(&data) {
+            let quality = serde_json::from_str(&quality).unwrap_or_default();
+            out.push(QueuedDownload { track, quality, auto, part: part.map(|(total, mime)| (total.max(0) as u64, mime)) });
+        }
+    }
+    Ok(out)
+}
+
+pub fn queue_downloads<'a>(
+    conn: &Connection,
+    tracks: impl IntoIterator<Item = &'a Track>,
+    quality: Quality,
+    auto: bool,
+) -> rusqlite::Result<()> {
+    let quality = serde_json::to_string(&quality).unwrap_or_default();
+    let tx = conn.unchecked_transaction()?;
+    for track in tracks {
+        tx.execute(
+            "INSERT INTO download_queue(id, data, quality, auto) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET auto = auto AND excluded.auto",
+            params![track.id, serde_json::to_string(track).unwrap_or_default(), quality, auto],
+        )?;
+    }
+    tx.commit()
+}
+
+/// Notes what the file being saved for `id` will be, so it can be carried on with later.
+pub fn set_download_part(conn: &Connection, id: &str, total: u64, mime: &str) -> rusqlite::Result<()> {
+    conn.execute("UPDATE download_queue SET total = ?2, mime = ?3 WHERE id = ?1", params![id, total as i64, mime])?;
+    Ok(())
+}
+
+pub fn unqueue_download(conn: &Connection, id: &str) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM download_queue WHERE id = ?1", params![id])?;
+    Ok(())
+}
+
+/// A restored backup can list songs as saved that were waiting.
+pub fn unqueue_saved_downloads(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM download_queue WHERE id IN (SELECT id FROM downloads)", [])?;
+    Ok(())
+}
+
+pub fn clear_download_queue(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute("DELETE FROM download_queue", [])?;
     Ok(())
 }
 
@@ -784,6 +868,35 @@ mod tests {
         assert_eq!((list[0].track.title.as_str(), list[0].file.as_str(), list[0].size), ("Song", "abcdefghijk.m4a", 1234));
         remove_download(&conn, &track.id).unwrap();
         assert!(downloads(&conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn waiting_downloads_keep_their_order_until_done() {
+        let conn = memory_db();
+        let song = |id: &str| Track { id: id.into(), title: id.into(), ..Default::default() };
+        queue_downloads(&conn, &[song("yt:b"), song("yt:a")], Quality::High, false).unwrap();
+        // Asked for again, a song keeps its place and quality.
+        queue_downloads(&conn, &[song("yt:b"), song("yt:c")], Quality::Low, true).unwrap();
+        set_download_part(&conn, "yt:a", 99, "audio/webm").unwrap();
+        let list = queued_downloads(&conn).unwrap();
+        let ids: Vec<&str> = list.iter().map(|q| q.track.id.as_str()).collect();
+        assert_eq!(ids, ["yt:b", "yt:a", "yt:c"]);
+        assert_eq!((list[0].quality, list[0].auto, list[0].part.clone()), (Quality::High, false, None));
+        assert_eq!(list[1].part, Some((99, "audio/webm".into())));
+        assert_eq!((list[2].quality, list[2].auto), (Quality::Low, true));
+        // Asked for by hand after all.
+        queue_downloads(&conn, &[song("yt:c")], Quality::Low, false).unwrap();
+        assert!(!queued_downloads(&conn).unwrap()[2].auto);
+        // Finished and cancelled ones wait no longer.
+        add_download(&conn, &song("yt:b"), "b.m4a", 1).unwrap();
+        unqueue_download(&conn, "yt:a").unwrap();
+        assert_eq!(queued_downloads(&conn).unwrap().len(), 1);
+        conn.execute("INSERT INTO downloads(id, data, file, size, added_at) VALUES ('yt:c', '{}', 'c', 1, 1)", []).unwrap();
+        unqueue_saved_downloads(&conn).unwrap();
+        assert!(queued_downloads(&conn).unwrap().is_empty());
+        queue_downloads(&conn, &[song("yt:d")], Quality::Low, true).unwrap();
+        clear_download_queue(&conn).unwrap();
+        assert!(queued_downloads(&conn).unwrap().is_empty());
     }
 
     #[test]

@@ -4,11 +4,14 @@
     <!-- Keep playing with the screen off (PlaybackService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Downloads keep going with Cadence in the background (DownloadService). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- A short buzz when a swiped song reaches the queue mark. -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <!-- App updates: Android still asks before installing one. -->
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
-    <!-- Automatic downloads wait for Wi-Fi. -->
+    <!-- Downloads wait for a connection, automatic ones for Wi-Fi. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- New release notifications (Releases); Android 13 and newer ask first. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -26,6 +29,11 @@
             android:name="dev.cadence.android.PlaybackService"
             android:exported="false"
             android:foregroundServiceType="mediaPlayback" />
+        <service
+            android:name="dev.cadence.android.DownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="true" />
 
         <!-- The home-screen widget. -->
         <receiver

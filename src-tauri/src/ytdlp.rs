@@ -53,7 +53,7 @@ pub struct Resolved {
 
 /// Which of YouTube's audio streams to take. Playback always uses `Normal`;
 /// downloads use the quality picked in Settings.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Quality {
     /// Opus at about 160 kbps where YouTube has it.

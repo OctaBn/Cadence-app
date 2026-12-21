@@ -108,7 +108,7 @@ pub fn run() {
             std::fs::create_dir_all(&data_dir)?;
             let db_path = data_dir.join("cadence.db");
             let conn = db::open(&db_path)?;
-            let (downloads, missing) = downloads::Downloads::new(data_dir.join("downloads"), db::downloads(&conn)?);
+            let (downloads, missing) = downloads::Downloads::new(data_dir.join("downloads"), db::downloads(&conn)?, db::queued_downloads(&conn)?);
             for id in missing {
                 db::remove_download(&conn, &id)?;
             }
@@ -136,6 +136,8 @@ pub fn run() {
                 state.image_cache.trim(&keep);
             });
             tauri::async_runtime::spawn(downloads::Downloads::run(app.handle().clone()));
+            #[cfg(target_os = "android")]
+            tauri::async_runtime::spawn(downloads::notify(app.handle().clone()));
 
             // Warm the bundled fork off the UI thread, without resolving a URL.
             #[cfg(target_os = "android")]
@@ -181,6 +183,8 @@ pub fn run() {
             commands::downloads_list,
             commands::download_add,
             commands::download_remove,
+            commands::downloads_waiting,
+            commands::downloads_auto_data,
             commands::album,
             commands::songs,
             commands::share,

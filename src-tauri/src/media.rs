@@ -103,6 +103,11 @@ fn now_secs() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs()
 }
 
+/// `mime` as one of the types downloads are saved as.
+pub fn audio_mime(mime: &str) -> Option<&'static str> {
+    ["audio/mp4", "audio/webm", "audio/ogg", "audio/mpeg"].into_iter().find(|m| *m == mime)
+}
+
 /// Share one lookup across prefetch, playback and downloads. Keep URLs in memory only.
 #[derive(Default)]
 pub struct StreamCache {

@@ -292,15 +292,29 @@ pub fn downloads_list(state: State<'_, AppState>) -> CmdResult<Vec<downloads::It
     Ok(state.downloads.list())
 }
 
-/// Queues songs for offline listening; returns how many were new.
+/// What the queued downloads are waiting for: "connection", "wifi", "youtube" or nothing.
+#[tauri::command]
+pub fn downloads_waiting(state: State<'_, AppState>) -> Option<downloads::Waiting> {
+    state.downloads.waiting()
+}
+
+/// Whether automatic downloads may use mobile data; until told, they don't.
+#[tauri::command]
+pub fn downloads_auto_data(state: State<'_, AppState>, on: bool) {
+    state.downloads.set_auto_on_data(on);
+}
+
+/// Queues songs for offline listening; returns how many were new. `auto` is
+/// for automatic downloads.
 #[tauri::command]
 pub fn download_add(
     app: AppHandle,
     state: State<'_, AppState>,
     tracks: Vec<Track>,
     quality: Option<ytdlp::Quality>,
+    auto: Option<bool>,
 ) -> CmdResult<usize> {
-    Ok(state.downloads.add(&app, tracks, quality.unwrap_or_default()))
+    Ok(state.downloads.add(&app, tracks, quality.unwrap_or_default(), auto.unwrap_or(false)))
 }
 
 /// Cancels a download, or deletes a downloaded song.
@@ -382,7 +396,7 @@ pub fn unmetered_network(app: AppHandle) -> CmdResult<bool> {
     #[cfg(target_os = "android")]
     {
         use tauri_plugin_cadence_android::CadenceAndroidExt;
-        app.cadence_android().unmetered()
+        app.cadence_android().network().map(|n| n.unmetered)
     }
     #[cfg(not(target_os = "android"))]
     {
@@ -750,6 +764,7 @@ pub async fn backup_restore(
     for id in state.downloads.reload(db::downloads(&conn).map_err(db_err)?) {
         db::remove_download(&conn, &id).map_err(db_err)?;
     }
+    db::unqueue_saved_downloads(&conn).map_err(db_err)?;
     Ok(Restored { summary, settings, safety_copy: safety.to_string_lossy().into_owned() })
 }
 
