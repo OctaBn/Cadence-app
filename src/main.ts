@@ -512,7 +512,9 @@ function openMenu(e: MouseEvent, track: Track, extra: MenuItem[] = []) {
   ];
   if (track.id.startsWith("yt:")) {
     const label = dl === "done" ? "Remove download" : dl ? "Cancel download" : "Download";
-    if (waitsForWifi(track.id)) {
+    if (putOff(downloads.get(track.id))) {
+      items.push({ label: "Try download again", icon: "refresh", run: () => void downloadTracks([track]) });
+    } else if (waitsForWifi(track.id)) {
       items.push({ label: "Download now", icon: "download", sub: "Without waiting for Wi-Fi", run: () => void downloadTracks([track]) });
     }
     items.push({
@@ -2263,6 +2265,11 @@ function waitsForWifi(id: string): boolean {
   return downloadsWaiting === "wifi" && downloads.get(id)?.state === "queued";
 }
 
+/** Kept, but not tried again until the app next starts or it's asked for by hand. */
+function putOff(d: DownloadItem | undefined): boolean {
+  return d?.state === "queued" && !!d.error;
+}
+
 /** YouTube songs among `tracks` that are neither saved nor on their way. */
 function notDownloaded(tracks: Track[]): Track[] {
   return tracks.filter((t) => t.id.startsWith("yt:") && (!downloads.has(t.id) || waitsForWifi(t.id)));
@@ -2279,6 +2286,7 @@ function downloadBadge(id: string): string {
   if (!d) return "";
   if (d.state === "done") return `<span class="dl done" title="Downloaded">${icon("check", 14)}</span>`;
   if (d.state === "downloading" && d.total) return `<span class="dl busy" title="Downloading">${Math.floor((d.done / d.total) * 100)}%</span>`;
+  if (putOff(d)) return `<span class="dl" title="Couldn't download yet">${icon("cloudOff", 14)}</span>`;
   return `<span class="dl busy" title="Waiting to download">${icon("download", 14)}</span>`;
 }
 
@@ -2310,6 +2318,7 @@ function updateDownloadLiked() {
 function onDownload(item: DownloadItem) {
   const id = item.track.id;
   const was = downloads.get(id)?.state;
+  if (putOff(item) && !putOff(downloads.get(id))) toast(`Couldn't download ${item.track.title}. Cadence will try again next time it starts.`, "error");
   if (item.state === "removed" || item.state === "failed") {
     downloads.delete(id);
     if (item.state === "failed") toast(`Couldn't download ${item.track.title}: ${item.error}`, "error");
@@ -2383,7 +2392,8 @@ function updatePendingRow(row: HTMLElement, d: DownloadItem) {
   // A ring that fills, like the redesign's progress.
   row.querySelector<SVGElement>(".dl-ring .arc")?.setAttribute("stroke-dasharray", `${(37.7 * pct) / 100} 37.7`);
   const status = row.querySelector(".dl-status")!;
-  if (d.state === "queued") status.textContent = waitingNote();
+  if (putOff(d)) status.textContent = "Will try again later";
+  else if (d.state === "queued") status.textContent = waitingNote();
   else status.textContent = d.total ? `Downloading · ${Math.floor(pct)}%` : "Downloading";
 }
 
@@ -2416,6 +2426,7 @@ function renderDownloads() {
             <div class="q-art">${artHtml(d.track)}</div>
             <div class="q-text"><div class="q-title">${esc(d.track.title)}</div><div class="q-artist">${ring}<span class="dl-status"></span></div></div>
             <div class="dl-progress"><div class="dl-bar"><div></div></div></div>
+            ${putOff(d) ? `<button class="icon-btn tiny" data-retry title="Try again now">${icon("refresh", 16)}</button>` : ""}
             <button class="icon-btn tiny" data-cancel title="Cancel">${icon("close", 16)}</button>
           </div>`,
           )
@@ -2426,8 +2437,10 @@ function renderDownloads() {
     <div class="track-list" id="dl-list"></div>`;
   document.querySelectorAll<HTMLElement>(".dl-row").forEach((row) => updatePendingRow(row, downloads.get(row.dataset.id!)!));
   document.querySelector<HTMLElement>(".dl-pending")?.addEventListener("click", (e) => {
-    const row = (e.target as HTMLElement).closest<HTMLElement>(".dl-row");
-    if (row && (e.target as HTMLElement).closest("[data-cancel]")) void removeDownload(downloads.get(row.dataset.id!)!.track);
+    const target = e.target as HTMLElement;
+    const d = downloads.get(target.closest<HTMLElement>(".dl-row")?.dataset.id ?? "");
+    if (d && target.closest("[data-cancel]")) void removeDownload(d.track);
+    else if (d && target.closest("[data-retry]")) void downloadTracks([d.track]);
   });
   const el = $("#dl-list");
   if (!tracks.length) {
@@ -2478,9 +2491,9 @@ function removeLater(track: Track) {
 
 // ---- downloads in progress (phones) ---------------------------------------------
 
-/** Downloads still to finish, the one being saved first. */
+/** Downloads still to finish, the one being saved first; not the ones put off. */
 function pendingDownloads(): DownloadItem[] {
-  const pending = [...downloads.values()].filter((d) => d.state === "queued" || d.state === "downloading");
+  const pending = [...downloads.values()].filter((d) => (d.state === "queued" && !putOff(d)) || d.state === "downloading");
   return pending.sort((a, b) => Number(b.state === "downloading") - Number(a.state === "downloading"));
 }
 
@@ -4177,6 +4190,7 @@ function episodeMenu(e: MouseEvent, track: Track, extra: MenuItem[] = []) {
   const playing = player.current?.id === track.id;
   const items: MenuItem[] = [
     ...(playing ? [] : [{ label: "Add to queue", icon: "queueAdd", run: () => (player.addToQueue(track), toast("Added to queue")) } satisfies MenuItem]),
+    ...(putOff(downloads.get(track.id)) ? [{ label: "Try download again", icon: "refresh", run: () => void downloadTracks([track]) } satisfies MenuItem] : []),
     {
       label: dl === "done" ? "Remove download" : dl ? "Cancel download" : "Download",
       icon: dl === "done" ? "downloadDone" : dl ? "close" : "download",

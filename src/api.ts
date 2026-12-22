@@ -248,6 +248,7 @@ export interface DownloadItem {
   /** Bytes saved so far; the file size once done. */
   done: number;
   total: number | null;
+  /** Why it failed; on a queued one, why it's put off until the app next starts. */
   error: string | null;
 }
 

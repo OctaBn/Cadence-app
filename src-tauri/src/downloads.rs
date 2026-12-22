@@ -7,8 +7,9 @@
 //!
 //! The waiting list is kept in the database and a half-saved song in its
 //! `.part` file, so closing the app or losing the connection only pauses
-//! them. On Android a notification (DownloadService) keeps the app running
-//! meanwhile.
+//! them. One that YouTube or the network keeps refusing stays on the list too
+//! and gets another go when the app next starts. On Android a notification
+//! (DownloadService) keeps the app running meanwhile.
 
 use std::collections::{HashSet, VecDeque};
 use std::future::Future;
@@ -55,6 +56,7 @@ pub struct Item {
     /// Bytes saved so far; the file size once done.
     pub done: u64,
     pub total: Option<u64>,
+    /// Why it failed, or for a queued one why it was put off (`Job::put_off`).
     pub error: Option<String>,
 }
 
@@ -64,7 +66,12 @@ impl Item {
     }
 
     fn queued(job: &Job) -> Self {
-        Self { done: job.done, total: job.part.as_ref().map(|p| p.total), ..Self::new(job.track.clone(), "queued") }
+        Self {
+            done: job.done,
+            total: job.part.as_ref().map(|p| p.total),
+            error: job.put_off.clone(),
+            ..Self::new(job.track.clone(), "queued")
+        }
     }
 }
 
@@ -88,11 +95,14 @@ struct Job {
     /// Tries the network failed since it last got further, and how far that was.
     tries: usize,
     reached: u64,
+    /// Why it isn't tried any more until the app starts again, or until it's
+    /// asked for by hand.
+    put_off: Option<String>,
 }
 
 impl Job {
     fn new(track: Track, quality: Quality, auto: bool) -> Self {
-        Self { track, quality, auto, part: None, done: 0, tries: 0, reached: 0 }
+        Self { track, quality, auto, part: None, done: 0, tries: 0, reached: 0, put_off: None }
     }
 
     /// How long to wait before trying again after `error`, or `None` when the
@@ -201,12 +211,15 @@ struct Inner {
     waiting: Option<Waiting>,
     /// Whether automatic downloads may use mobile data (the page says).
     auto_on_data: bool,
+    /// One that was put off was asked for by hand: don't leave YouTube alone any longer.
+    try_now: bool,
 }
 
 impl Inner {
     /// Queues the songs and episodes that aren't saved, queued or downloading
     /// yet, in order, and returns them as the page should list them. Asked for
-    /// by hand, songs automatic downloads queued needn't wait for Wi-Fi.
+    /// by hand, songs automatic downloads queued needn't wait for Wi-Fi, and
+    /// ones that were put off are tried again.
     fn queue_new(&mut self, tracks: Vec<Track>, quality: Quality, auto: bool) -> Vec<Item> {
         // Built once, so queueing a long playlist doesn't search for each song.
         let mut known: HashSet<String> = self
@@ -217,15 +230,19 @@ impl Inner {
             .chain(self.active.iter().map(|a| a.track.id.clone()))
             .collect();
         let mut queued = Vec::new();
-        if !auto && (self.active_auto || self.queue.iter().any(|j| j.auto)) {
+        if !auto && (self.active_auto || self.queue.iter().any(|j| j.auto || j.put_off.is_some())) {
             let asked: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
             let active = self.active.iter().find(|a| asked.contains(a.track.id.as_str()) && !self.cancelled.contains(&a.track.id));
             if let Some(active) = active.filter(|_| self.active_auto) {
                 queued.push(active.clone());
                 self.active_auto = false;
             }
-            for job in self.queue.iter_mut().filter(|j| j.auto && asked.contains(j.track.id.as_str())) {
+            for job in self.queue.iter_mut().filter(|j| (j.auto || j.put_off.is_some()) && asked.contains(j.track.id.as_str())) {
                 job.auto = false;
+                if job.put_off.take().is_some() {
+                    job.tries = 0;
+                    self.try_now = true;
+                }
                 queued.push(Item::queued(job));
             }
         }
@@ -243,12 +260,19 @@ impl Inner {
     /// Takes the first song that may download on this connection; only
     /// episodes while YouTube is left alone.
     fn take_next(&mut self, unmetered: bool, youtube: bool) -> Option<Job> {
-        let allowed = |j: &Job| (!j.auto || unmetered || self.auto_on_data) && (youtube || video_id(&j.track).is_none());
+        let allowed = |j: &Job| {
+            j.put_off.is_none() && (!j.auto || unmetered || self.auto_on_data) && (youtube || video_id(&j.track).is_none())
+        };
         let i = self.queue.iter().position(allowed)?;
         let job = self.queue.remove(i)?;
         self.active = Some(Item { state: "downloading", ..Item::queued(&job) });
         self.active_auto = job.auto;
         Some(job)
+    }
+
+    /// How many are still to be tried.
+    fn left(&self) -> usize {
+        self.queue.iter().filter(|j| j.put_off.is_none()).count()
     }
 }
 
@@ -474,7 +498,7 @@ impl Downloads {
 
     fn progress(&self, app: &AppHandle, done: u64, total: u64) {
         let mut inner = self.inner.lock().unwrap();
-        let waiting = inner.queue.len();
+        let waiting = inner.left();
         if let Some(active) = inner.active.as_mut() {
             active.done = done;
             active.total = Some(total);
@@ -512,6 +536,14 @@ impl Downloads {
             inner.queue.push_front(job);
         }
         true
+    }
+
+    /// Keeps a download that won't work for now, for when the app next starts.
+    /// False when it was cancelled meanwhile.
+    fn put_off(&self, app: &AppHandle, mut job: Job, error: String) -> bool {
+        eprintln!("download of {} put off: {error}", job.track.id);
+        job.put_off = Some(error);
+        self.requeue(app, job, true)
     }
 
     /// Waits before the next try at `id`, or until it's no longer the next.
@@ -571,13 +603,13 @@ impl Downloads {
         // Since when nothing could download.
         let mut stuck: Option<Instant> = None;
         loop {
-            let left = this.inner.lock().unwrap().queue.len();
+            let left = this.inner.lock().unwrap().left();
             if left == 0 {
                 this.hold(&app, None);
                 this.report.send_replace(Report { finished, failed, ..Default::default() });
                 (finished, failed) = (0, 0);
                 (stuck, tried) = (None, None);
-                while this.inner.lock().unwrap().queue.is_empty() {
+                while this.inner.lock().unwrap().left() == 0 {
                     this.wake.notified().await;
                 }
                 continue;
@@ -593,6 +625,9 @@ impl Downloads {
                 }
                 due
             };
+            if std::mem::take(&mut this.inner.lock().unwrap().try_now) {
+                (refused, quiet_until) = (0, None);
+            }
             let youtube = quiet_until.is_none_or(|t| Instant::now() >= t);
             let next = if may_try { this.inner.lock().unwrap().take_next(net.unmetered, youtube) } else { None };
             let Some(mut job) = next else {
@@ -663,7 +698,10 @@ impl Downloads {
                     quiet_until = Some(Instant::now() + refused_wait(refused));
                     job.tries += 1;
                     if job.tries > RETRIES.len() {
-                        error = Some("YouTube requires verification. Try again later.".into());
+                        if this.put_off(&app, job, "YouTube requires verification.".into()) {
+                            failed += 1;
+                            continue;
+                        }
                     } else {
                         eprintln!("download of {} refused: {e}", track.id);
                         // Some songs work when others don't, so those go first.
@@ -680,6 +718,12 @@ impl Downloads {
                             eprintln!("download of {} interrupted: {e}", track.id);
                             if this.requeue(&app, job, false) {
                                 this.back_off(&track.id, wait).await;
+                                continue;
+                            }
+                        }
+                        None if is_network(&e) => {
+                            if this.put_off(&app, job, e) {
+                                failed += 1;
                                 continue;
                             }
                         }
@@ -1161,6 +1205,28 @@ mod tests {
         assert_eq!((asked.len(), asked[0].state), (1, "downloading"));
         assert!(!inner.active_auto && inner.queue.is_empty());
         assert!(inner.queue_new(vec![track("yt:ddddddddddd")], Quality::Normal, false).is_empty());
+    }
+
+    #[test]
+    fn a_song_put_off_waits_until_asked_for() {
+        let mut inner = Inner::default();
+        inner.queue_new(vec![track("yt:aaaaaaaaaaa"), track("yt:bbbbbbbbbbb")], Quality::Normal, true);
+        let mut job = inner.take_next(true, true).unwrap();
+        (job.tries, job.put_off) = (6, Some("refused".into()));
+        inner.active = None;
+        inner.queue.push_back(job);
+        // Still listed, with the reason, but the others go on without it.
+        assert_eq!(Item::queued(&inner.queue[1]).error.as_deref(), Some("refused"));
+        assert_eq!((inner.left(), inner.take_next(true, true).unwrap().track.id.as_str()), (1, "yt:bbbbbbbbbbb"));
+        inner.active = None;
+        assert!(inner.left() == 0 && inner.take_next(true, true).is_none());
+        // Automatic downloads leave it at that; by hand it gets all its tries again.
+        assert!(inner.queue_new(vec![track("yt:aaaaaaaaaaa")], Quality::Normal, true).is_empty() && inner.left() == 0 && !inner.try_now);
+        let asked = inner.queue_new(vec![track("yt:aaaaaaaaaaa")], Quality::Normal, false);
+        assert_eq!((asked.len(), asked[0].state, asked[0].error.as_deref()), (1, "queued", None));
+        assert!(inner.try_now);
+        let job = inner.take_next(false, true).unwrap();
+        assert_eq!((job.tries, job.auto, job.put_off), (0, false, None));
     }
 
     #[test]

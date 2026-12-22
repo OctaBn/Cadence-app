@@ -20,9 +20,6 @@ pub struct YtDlp {
     /// nothing, fetching YouTube's player (3 MB) and working out its
     /// signature code again for every song.
     cache_dir: PathBuf,
-    /// Holds `player_cache.py`, which lets yt-dlp keep YouTube's prepared
-    /// player script; `None` if it couldn't be written.
-    plugin_dir: Option<String>,
     /// `worker.py`, which the plugin keeps running so songs don't wait for
     /// Python to start; `None` if it couldn't be written (runs then start
     /// their own Python, as before).
@@ -46,16 +43,6 @@ const PLAYER_CACHE_AGE: Duration = Duration::from_secs(14 * 24 * 60 * 60);
 /// Don't wipe and rebuild the prepared player on every single broken song.
 const CACHE_WIPE_COOLDOWN: Duration = Duration::from_secs(5 * 60);
 
-/// Writes Cadence's yt-dlp plugin where `--plugin-dirs` finds it.
-fn install_plugin(bin_dir: &Path) -> Option<String> {
-    let root = bin_dir.join("ytdlp-plugins");
-    // yt-dlp looks for plugin packages inside the folder it's given.
-    let dir = root.join("cadence").join("yt_dlp_plugins").join("extractor");
-    std::fs::create_dir_all(&dir).ok()?;
-    std::fs::write(dir.join("cadence_player_cache.py"), include_str!("player_cache.py")).ok()?;
-    Some(root.to_string_lossy().into_owned())
-}
-
 /// Writes the worker script the plugin runs (see `YtdlpWorker.kt`).
 fn install_worker(bin_dir: &Path) -> Option<String> {
     let path = bin_dir.join("ytdlp-worker.py");
@@ -66,10 +53,11 @@ fn install_worker(bin_dir: &Path) -> Option<String> {
 
 impl YtDlp {
     pub fn new(app: AppHandle, bin_dir: PathBuf) -> Self {
+        // Older versions kept a yt-dlp plugin here; the bundled copy now does what it did.
+        let _ = std::fs::remove_dir_all(bin_dir.join("ytdlp-plugins"));
         Self {
             app,
             cache_dir: bin_dir.join("ytdlp-cache"),
-            plugin_dir: install_plugin(&bin_dir),
             worker: install_worker(&bin_dir),
             official: official::Store::new(bin_dir.join("ytdlp-official")),
             official_cache: bin_dir.join("ytdlp-official-cache"),
@@ -209,11 +197,11 @@ impl YtDlp {
     /// Runs the bundled copy, parses its audio stream, and retries once with
     /// the official copy if YouTube changed in a way the bundled copy can't
     /// handle yet. Each lookup starts with the bundled copy again.
-    pub(super) async fn resolve_with_fallback(&self, args: &[&str]) -> Result<Resolved, String> {
+    pub(super) async fn resolve_with_fallback(&self, args: &[&str], fast_client: bool) -> Result<Resolved, String> {
         let official = self.official.current();
         let version = official.as_ref().map(|(v, _)| v.clone());
         let fork = async {
-            let info = self.run_fork(args).await?;
+            let info = self.run_fork(args, fast_client).await?;
             super::YtDlp::parse_stream(&info)
         };
         let retry = official.map(|(_, path)| {
@@ -256,7 +244,7 @@ impl YtDlp {
         let official = self.official.current();
         let version = official.as_ref().map(|(v, _)| v.clone());
         let retry = official.map(|(_, path)| move || self.run_official(args, path));
-        let (found, engine) = official::with_fallback(self.run_fork(args), retry).await;
+        let (found, engine) = official::with_fallback(self.run_fork(args, false), retry).await;
         if found.is_ok() {
             let used = match (engine, version) {
                 (Engine::Official, Some(v)) => format!("official {v}"),
@@ -268,8 +256,8 @@ impl YtDlp {
     }
 
     /// The official copy, once, in a Python of its own (so the two copies'
-    /// modules never mix), without Cadence's player plugin, which is written
-    /// for the bundled copy.
+    /// modules never mix), without the options
+    /// only the bundled copy knows.
     async fn run_official(&self, args: &[&str], archive: PathBuf) -> Result<Value, String> {
         let cache_dir = self.official_cache.to_string_lossy();
         let args: Vec<String> = super::BASE_ARGS
@@ -284,16 +272,22 @@ impl YtDlp {
         super::parse_output(out.exit_code == 0, out.out.as_bytes(), &out.err)
     }
 
-    async fn run_fork(&self, args: &[&str]) -> Result<Value, String> {
+    async fn run_fork(&self, args: &[&str], fast_client: bool) -> Result<Value, String> {
         let cache_dir = self.cache_dir.to_string_lossy();
-        let plugins = self.plugin_dir.as_deref().map(|d| ["--plugin-dirs", d]);
+        // Cadence only plays YouTube's plain audio streams; not fetching the
+        // HLS and DASH lists saves a request (about half a second) per song.
+        // yt-dlp asks two of YouTube's players by default. `visionos` alone is
+        // quicker and needs no player script, so `tv_samsung` is only asked when
+        // it has nothing to play (`stop_when_playable` is the fork's own option).
+        let options = if fast_client {
+            "youtube:skip=hls,dash,translated_subs;player_client=visionos,tv_samsung;stop_when_playable=true"
+        } else {
+            "youtube:skip=hls,dash,translated_subs"
+        };
         let args: Vec<String> = super::BASE_ARGS
             .iter()
             .chain(&["--cache-dir", &cache_dir])
-            .chain(plugins.iter().flatten())
-            // Cadence only plays YouTube's plain audio streams; not fetching the
-            // HLS and DASH lists saves a request (about half a second) per song.
-            .chain(&["--extractor-args", "youtube:skip=hls,dash,translated_subs"])
+            .chain(&["--extractor-args", options])
             .chain(args)
             .map(|s| s.to_string())
             .collect();

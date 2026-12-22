@@ -145,8 +145,13 @@ impl StreamCache {
     }
 
     pub async fn get(&self, ytdlp: &YtDlp, id: &str, quality: Quality) -> Result<Arc<Resolved>, String> {
+        self.get_from(ytdlp, id, quality, true).await
+    }
+
+    /// `fast_client` as in `YtDlp::resolve`; it only matters when nothing is cached.
+    async fn get_from(&self, ytdlp: &YtDlp, id: &str, quality: Quality, fast_client: bool) -> Result<Arc<Resolved>, String> {
         let cell = self.lookup((id.to_string(), quality));
-        let cached = cell.get_or_try_init(|| async { ytdlp.resolve(id, quality).await.map(Cached::new) }).await?;
+        let cached = cell.get_or_try_init(|| async { ytdlp.resolve(id, quality, fast_client).await.map(Cached::new) }).await?;
         Ok(cached.stream.clone())
     }
 
@@ -510,7 +515,8 @@ async fn fetch_youtube_inner(
     loop {
         let stream = match next_stream.take() {
             Some(s) => s,
-            None => state.streams.get(&state.ytdlp, id, quality).await.map_err(bad_gateway)?,
+            // Once a new URL was refused, don't rely on the same client again.
+            None => state.streams.get_from(&state.ytdlp, id, quality, fork_reresolves == 0).await.map_err(bad_gateway)?,
         };
         let mut end = start + YT_CHUNK - 1;
         if let Some(e) = req_end {

@@ -47,7 +47,7 @@
 **Your library**
 - Liked songs, playlists (with your own cover photos), and pinned playlists.
 - Import playlists from YouTube, YouTube Music or Spotify links.
-- Downloads for offline listening, by hand or automatically (on Wi-Fi, or on mobile data too if you like), in three qualities, all listed in Settings. They keep going with the screen off, and carry on where they stopped after a lost connection or closing the app.
+- Downloads for offline listening, by hand or automatically (on Wi-Fi, or on mobile data too if you like), in three qualities, all listed in Settings. They keep going with the screen off, and carry on where they stopped after a lost connection or closing the app. Songs YouTube refuses for now stay on the list and are tried again next time you open the app.
 - Import the music files already on your phone.
 - Find and sort inside any list.
 - Backups: one every week by itself in Downloads → Cadence backups (the last four are kept), or whenever you like, and restore them anywhere.
@@ -112,6 +112,8 @@ There's no server behind Cadence and no local web server either: the app streams
 For playback and downloads, Cadence asks yt-dlp for the selected audio URL, request headers, file type and size when known.
 
 Android bundles the [OctaBn yt-dlp fork](https://github.com/OctaBn/yt-dlp) based on 2026.12.12. The Python worker loads YouTube in the background at launch and exits after ten idle minutes. Cadence prepares the next track as the queue changes. Playback and downloads share pending lookups. The app keeps up to 64 resolved streams in memory and refreshes them after three hours or a minute before a known URL expiry, whichever comes first. Different audio qualities use separate entries.
+
+For each song the fork asks YouTube's quick `visionos` player first, and `tv_samsung` only when that has nothing to play. If YouTube refuses the stream it gave, the next lookup asks both.
 
 The fork always goes first. Beside it the app keeps the official yt-dlp as a backup: about half a minute after launch, and then once a day while the app runs on an unmetered connection, it looks for a newer stable release on GitHub. Temporary failures are retried after one to six hours. It downloads only from yt-dlp's own releases, checks the file against the release's SHA-256 list (and GitHub's own checksum), makes sure it runs on the phone, and only then puts it in use, keeping the copy before it until the next update. When the fork can't read a song because YouTube changed something (not for network trouble, sign-in or bot checks, or a video that's gone), that one lookup runs once more with the official copy, in a Python of its own and with its own cache. The next lookup starts with the fork again. Settings shows the backup's version and which copy answered the last lookup (`ytdlp/official.rs`).
 

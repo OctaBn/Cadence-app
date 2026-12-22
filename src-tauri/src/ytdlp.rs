@@ -90,17 +90,20 @@ fn parse_output(success: bool, stdout: &[u8], stderr: &str) -> Result<Value, Str
 }
 
 impl YtDlp {
-    pub async fn resolve(&self, video_id: &str, quality: Quality) -> Result<Resolved, String> {
+    /// `fast_client` asks YouTube's quickest player first. Without it both are
+    /// asked, for when YouTube refuses the stream that one gave (Android).
+    pub async fn resolve(&self, video_id: &str, quality: Quality, fast_client: bool) -> Result<Resolved, String> {
         let url = format!("https://www.youtube.com/watch?v={video_id}");
         // Only the selected audio stream has to cross the Android bridge.
         let fields = "%(.{url,http_headers,ext,filesize,available_at})j";
         let args = ["--print", fields, "--no-playlist", "-f", quality.format(), &url];
         #[cfg(target_os = "android")]
         {
-            self.resolve_with_fallback(&args).await
+            self.resolve_with_fallback(&args, fast_client).await
         }
         #[cfg(not(target_os = "android"))]
         {
+            let _ = fast_client;
             let info = self.run_json(&args).await?;
             Self::parse_stream(&info)
         }

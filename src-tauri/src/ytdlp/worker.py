@@ -37,11 +37,14 @@ def main():
     from yt_dlp.globals import plugin_dirs
     from yt_dlp.plugins import load_all_plugins
 
+    # There are none, so don't look for them.
+    plugin_dirs.value = []
+    load_all_plugins()
+
     lock = threading.Lock()
     slots = threading.Semaphore(MAX_WORKERS)
     busy = [0]
     last = [time.monotonic()]
-    loaded = set()
     # Idle YoutubeDL objects by command line (without its URLs): reusing one
     # skips setting it up again (it checks the JavaScript runtime, for one).
     pool = {}
@@ -80,13 +83,7 @@ def main():
         code = 1
         try:
             parsed = yt_dlp.parse_options(args)
-            dirs = parsed.options.plugin_dirs
             with lock:
-                # As yt-dlp's own main does, once per set of folders.
-                if dirs and tuple(dirs) not in loaded:
-                    plugin_dirs.value = dirs
-                    load_all_plugins()
-                    loaded.add(tuple(dirs))
                 key = tuple(a for a in args if a not in parsed.urls)
                 idle = pool.get(key)
                 if idle:
